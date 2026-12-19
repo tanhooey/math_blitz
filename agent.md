@@ -105,8 +105,31 @@ Current REST routes:
 - `GET /api/start_session` — idempotent. Reuse a valid `session_id` cookie when it maps to an existing session. Mint a new session and cookie only when no valid session exists.
 - `POST /api/create_game` — body `{ "player_name": "..." }`. Success data: `{ "game_id": "<lobby_code>" }`.
 - `POST /api/join_game` — body `{ "player_name": "...", "game_id": "..." }`. Success data: `{ "game_id": "<lobby_code>" }`.
+- `GET /api/lobby/{game_id}` — lobby snapshot for a session that belongs to that lobby. Success data includes `game_id`, `host_player_id`, `you`, and `players`.
+- `POST /api/leave_game` — remove the current session from its lobby.
 
 The frontend must parse this envelope and show the `error` string when a request fails. After create or join succeeds, navigate to `/{game_id}`.
+
+### WebSocket conventions
+
+Lobby clients connect to `wss://localhost:8000/ws/{game_id}` with the `session_id` cookie. The server accepts the socket, then rejects unknown sessions, missing lobbies, and sessions that do not belong to `game_id` with a typed error event and a close.
+
+Messages use `{ "type": "...", "payload": { ... } }`.
+
+Client events:
+
+- `sync` — request a fresh lobby snapshot
+- `update_name` — payload `{ "player_name": "..." }`
+- `leave_lobby` — intentional leave
+
+Server events:
+
+- `lobby_state` — full snapshot for the receiving player
+- `player_joined` / `player_left` / `player_name_updated` / `host_changed`
+- `left_lobby` — acknowledgement for the leaving player
+- `error` — payload `{ "message": "..." }`
+
+A brief disconnect starts a short reconnect grace period. Reloading with a valid `session_id` restores the same player, name, and host status. An intentional leave or an expired disconnect removes the player and promotes a new host when needed.
 
 ### State conventions
 
@@ -132,6 +155,7 @@ Work proceeds in this order. Do not start a later phase until the current phase 
 - Connect lobby clients over WebSockets.
 - Broadcast player join/leave and lobby membership in real time.
 - Keep lobby state on the server and render it from server events.
+- Restore a reconnecting player from a valid `session_id` without duplicating them.
 - Allow a host with 1+ players to start the match.
 
 ### Phase 3: Synchronized Race-to-Answer Game Loop

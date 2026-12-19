@@ -1,6 +1,10 @@
+from .helper_functions import get_random_string
+
+
 class Session():
     def __init__(self, session_id):
         self.session_id = session_id
+        self.player_id = get_random_string(12)
         self.name = None
         self.lobby_id = None
 
