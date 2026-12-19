@@ -7,6 +7,7 @@ export default function QuestionCard({
   answer,
   inputRef,
   submitDisabled,
+  inputDisabled = false,
   onAnswerChange,
   onSubmit,
 }: {
@@ -15,6 +16,7 @@ export default function QuestionCard({
   answer: string
   inputRef: RefObject<HTMLInputElement | null>
   submitDisabled: boolean
+  inputDisabled?: boolean
   onAnswerChange: (value: string) => void
   onSubmit: (event: FormEvent<HTMLFormElement>) => void
 }) {
@@ -33,6 +35,7 @@ export default function QuestionCard({
           inputMode="numeric"
           autoComplete="off"
           autoFocus
+          disabled={inputDisabled}
           value={answer}
           onChange={(event) => onAnswerChange(event.target.value)}
         />
