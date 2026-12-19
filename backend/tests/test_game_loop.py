@@ -75,9 +75,8 @@ def test_players_receive_the_same_question(client):
             assert host_question["question_id"] == guest_question["question_id"]
             assert host_question["prompt"] == guest_question["prompt"]
             assert host_question["round"] == guest_question["round"] == 1
-            assert host_question["left"] == guest_question["left"]
-            assert host_question["right"] == guest_question["right"]
-            assert host_question["operator"] == guest_question["operator"]
+            assert host_question["operands"] == guest_question["operands"]
+            assert host_question["operators"] == guest_question["operators"]
 
 
 def test_wrong_answer_gives_feedback_without_advancing(client):

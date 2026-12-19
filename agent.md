@@ -174,7 +174,7 @@ Work proceeds in this order. Do not start a later phase until the current phase 
 ### Phase 3: Synchronized Race-to-Answer Game Loop
 
 - Host can start a match from the lobby with 1+ players. Non-hosts wait; non-host start attempts are rejected.
-- Server generates a shared mental-arithmetic question (`+`, `-`, `×`, `÷` with exact integer answers) and broadcasts it to every player in the lobby.
+- Server generates a shared mental-arithmetic question (`+`, `-`, `×`, `÷` with exact integer answers) and broadcasts it to every player in the lobby. Easy questions use 2 operands, medium questions use 3, and hard questions use 4–5. Chained expressions use standard operator precedence (`×`/`÷` before `+`/`-`).
 - Accept answers, award the point to the first correct responder, and immediately replace the question for everyone.
 - Reject late or duplicate answers after a question has been claimed.
 - Wrong answers give feedback to that player only and leave the question active.

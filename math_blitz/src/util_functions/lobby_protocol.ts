@@ -19,9 +19,8 @@ export type Question = {
     round: number
     total_rounds: number
     prompt: string
-    left: number
-    right: number
-    operator: string
+    operands: number[]
+    operators: string[]
 }
 
 export type LobbyState = {

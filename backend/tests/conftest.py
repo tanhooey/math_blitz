@@ -75,17 +75,9 @@ def receive_until(ws, event_type: str, timeout_messages: int = 12) -> dict:
 
 
 def solve_question(question: dict) -> int:
-    left = question["left"]
-    right = question["right"]
-    operator = question["operator"]
-    if operator in ("+",):
-        return left + right
-    if operator in ("-",):
-        return left - right
-    if operator in ("×", "*"):
-        return left * right
-    if operator in ("÷", "/"):
-        assert right != 0
-        assert left % right == 0
-        return left // right
-    raise AssertionError(f"Unknown operator {operator}")
+    from util.problem_generator import evaluate_expression
+
+    operands = question["operands"]
+    operators = question["operators"]
+    assert len(operands) == len(operators) + 1
+    return evaluate_expression(operands, operators)

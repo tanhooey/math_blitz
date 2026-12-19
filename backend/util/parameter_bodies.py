@@ -20,9 +20,8 @@ class QuestionData(BaseModel):
     round: int
     total_rounds: int
     prompt: str
-    left: int
-    right: int
-    operator: str
+    operands: List[int]
+    operators: List[str]
 
 class ScoreEntry(BaseModel):
     player_id: str

@@ -174,7 +174,7 @@ export default function Game() {
             {lobby?.status === "IN_PROGRESS" && question && (
                 <div>
                     <h2>Question {question.round}</h2>
-                    <p className="text-4xl font-bold my-4">{question.prompt}</p>
+                    <p className="text-4xl font-bold my-4 break-words px-4">{question.prompt}</p>
                     <form onSubmit={handleSubmit}>
                         <label className="m-2" htmlFor="answer">Answer</label>
                         <input
