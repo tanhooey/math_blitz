@@ -108,7 +108,7 @@ Current REST routes:
 - `GET /api/lobby/{game_id}` — lobby snapshot for a session that belongs to that lobby. Success data includes `game_id`, `host_player_id`, `you`, and `players`.
 - `POST /api/leave_game` — remove the current session from its lobby.
 
-The frontend must parse this envelope and show the `error` string when a request fails. After create or join succeeds, navigate to `/{game_id}`.
+The frontend must parse this envelope and show the `error` string when a request fails. After create or join succeeds, navigate to `/{game_id}`. During a match, clients use `/{game_id}/play`.
 
 ### WebSocket conventions
 
@@ -121,12 +121,22 @@ Client events:
 - `sync` — request a fresh lobby snapshot
 - `update_name` — payload `{ "player_name": "..." }`
 - `leave_lobby` — intentional leave
+- `start_match` — host only. Optional payload `{ "round_count": 10, "difficulty": "medium" }`. Allowed with 1+ players while the lobby is `WAITING`.
+- `submit_answer` — payload `{ "question_id": "...", "answer": 12 }`
+- `play_again` — host only, after `FINISHED`
+- `return_to_lobby` — host only, after `FINISHED`; resets the lobby to `WAITING`
 
 Server events:
 
-- `lobby_state` — full snapshot for the receiving player
+- `lobby_state` — full snapshot for the receiving player, including match `status`, scores, and the active question when a match is in progress
 - `player_joined` / `player_left` / `player_name_updated` / `host_changed`
 - `left_lobby` — acknowledgement for the leaving player
+- `match_countdown` — match is starting; payload includes `seconds`, `round_count`, and `difficulty`
+- `question` — the shared active question for every player (`question_id`, `round`, `prompt`, operands). The answer is never sent to clients.
+- `answer_feedback` — private result for the submitting player
+- `round_won` — first correct answer for the active `question_id`; includes updated scores
+- `match_finished` — final scores after the last round is claimed
+- `returned_to_lobby` — lobby reset to `WAITING`
 - `error` — payload `{ "message": "..." }`
 
 A brief disconnect starts a short reconnect grace period. Reloading with a valid `session_id` restores the same player, name, and host status. An intentional leave or an expired disconnect removes the player and promotes a new host when needed.
@@ -136,6 +146,9 @@ A brief disconnect starts a short reconnect grace period. Reloading with a valid
 - Session, lobby membership, questions, answers, and scores are **server-authoritative**.
 - The browser may cache UI state, but it must not decide who scored or which question is active.
 - `GET /api/start_session` must not wipe an existing player's name or lobby.
+- Match status moves through `WAITING` → `COUNTDOWN` → `IN_PROGRESS` → `FINISHED`.
+- The first correct `submit_answer` for the active `question_id` wins the point. Later or stale submissions for that `question_id` are ignored.
+- Reloading during a match restores the current question, round, and scores from the server snapshot.
 
 ## Build roadmap
 
@@ -160,9 +173,12 @@ Work proceeds in this order. Do not start a later phase until the current phase 
 
 ### Phase 3: Synchronized Race-to-Answer Game Loop
 
-- Server generates a shared question and broadcasts it to every player in the lobby.
+- Host can start a match from the lobby with 1+ players. Non-hosts wait; non-host start attempts are rejected.
+- Server generates a shared mental-arithmetic question (`+`, `-`, `×`, `÷` with exact integer answers) and broadcasts it to every player in the lobby.
 - Accept answers, award the point to the first correct responder, and immediately replace the question for everyone.
 - Reject late or duplicate answers after a question has been claimed.
+- Wrong answers give feedback to that player only and leave the question active.
+- After the configured round count, show a finished view with play-again and return-to-lobby controls.
 
 ### Phase 4: Scoring, Win Conditions & Post-Game
 
