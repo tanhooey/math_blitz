@@ -11,6 +11,13 @@ import Scoreboard from "../components/Scoreboard.tsx"
 import TimerDisplay from "../components/TimerDisplay.tsx"
 import { apiRequest } from "../util_functions/api.ts"
 import { formatWinCondition } from "../util_functions/lobby_protocol.ts"
+import {
+  isEmptyAnswer,
+  isStaleQuestionEvent,
+  isWholeNumberAnswer,
+  QUESTION_TRANSITION_GRACE_MS,
+  trimmedAnswer,
+} from "../util_functions/play_answer.ts"
 import { useLobbySocket } from "../util_functions/use_lobby_socket.ts"
 
 type FeedbackState = {
@@ -22,12 +29,16 @@ export default function PlayPage() {
   const { gameId } = useParams()
   const navigate = useNavigate()
   const inputRef = useRef<HTMLInputElement | null>(null)
+  const activeQuestionIdRef = useRef<string | null>(null)
   const [answer, setAnswer] = useState("")
   const [feedback, setFeedback] = useState<FeedbackState | null>(null)
   const [roundBanner, setRoundBanner] = useState<string | null>(null)
   const [countdownLeft, setCountdownLeft] = useState<number | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [leaving, setLeaving] = useState(false)
+  const [inputLocked, setInputLocked] = useState(false)
+  const [seenQuestionId, setSeenQuestionId] = useState<string | null>(null)
+  const [hadActiveQuestion, setHadActiveQuestion] = useState(false)
 
   const {
     lobby,
@@ -36,7 +47,13 @@ export default function PlayPage() {
     sendEvent,
     markLeaving,
   } = useLobbySocket(gameId, () => navigate("/"), (event) => {
+    if (event.type === "lobby_state") {
+      activeQuestionIdRef.current = event.payload.question?.question_id ?? null
+    }
     if (event.type === "answer_feedback") {
+      if (isStaleQuestionEvent(event.payload.question_id, activeQuestionIdRef.current)) {
+        return
+      }
       setSubmitting(false)
       if (event.payload.ignored) {
         setFeedback({ message: event.payload.message, tone: "muted" })
@@ -58,18 +75,22 @@ export default function PlayPage() {
       }
     }
     if (event.type === "round_won") {
+      activeQuestionIdRef.current = null
       setRoundBanner(`${event.payload.winner_name || "A player"} scored.`)
       setFeedback(null)
       setAnswer("")
       setSubmitting(false)
     }
     if (event.type === "question") {
+      activeQuestionIdRef.current = event.payload.question_id
       setAnswer("")
       setFeedback(null)
       setRoundBanner(null)
       setSubmitting(false)
     }
     if (event.type === "match_countdown") {
+      activeQuestionIdRef.current = null
+      setHadActiveQuestion(false)
       setCountdownLeft(event.payload.seconds)
       setRoundBanner(null)
       setFeedback(null)
@@ -77,6 +98,7 @@ export default function PlayPage() {
       setSubmitting(false)
     }
     if (event.type === "match_finished") {
+      activeQuestionIdRef.current = null
       setRoundBanner(null)
       setFeedback(null)
       setAnswer("")
@@ -86,7 +108,20 @@ export default function PlayPage() {
 
   const isHost = Boolean(lobby?.you.is_host)
   const question = lobby?.question ?? null
+  const activeQuestionId = question?.question_id ?? null
   const leaderboard = lobby?.leaderboard ?? []
+
+  if (activeQuestionId !== seenQuestionId) {
+    const shouldLock = Boolean(activeQuestionId && (seenQuestionId !== null || hadActiveQuestion))
+    setSeenQuestionId(activeQuestionId)
+    setAnswer("")
+    setFeedback(null)
+    setSubmitting(false)
+    setInputLocked(shouldLock)
+    if (activeQuestionId) {
+      setHadActiveQuestion(true)
+    }
+  }
 
   useEffect(() => {
     if (gameId && lobby?.status === "WAITING") {
@@ -108,18 +143,37 @@ export default function PlayPage() {
   }, [lobby?.status, lobby?.countdown_seconds])
 
   useEffect(() => {
-    if (question) {
+    activeQuestionIdRef.current = activeQuestionId
+    if (activeQuestionId) {
       inputRef.current?.focus()
     }
-  }, [question])
+  }, [activeQuestionId])
+
+  useEffect(() => {
+    if (!inputLocked) {
+      if (activeQuestionId) {
+        inputRef.current?.focus()
+      }
+      return
+    }
+
+    const timer = window.setTimeout(() => {
+      setInputLocked(false)
+      setAnswer("")
+    }, QUESTION_TRANSITION_GRACE_MS)
+    return () => window.clearTimeout(timer)
+  }, [activeQuestionId, inputLocked])
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
-    if (!question || submitting) {
+    if (!question || submitting || inputLocked) {
       return
     }
-    const trimmed = answer.trim()
-    if (!trimmed || !/^-?\d+$/.test(trimmed)) {
+    const trimmed = trimmedAnswer(answer)
+    if (isEmptyAnswer(trimmed)) {
+      return
+    }
+    if (!isWholeNumberAnswer(trimmed)) {
       setFeedback({ message: "Enter a whole number.", tone: "muted" })
       inputRef.current?.focus()
       return
@@ -129,6 +183,13 @@ export default function PlayPage() {
       setSubmitting(false)
       setFeedback({ message: "You are not connected to the match.", tone: "muted" })
     }
+  }
+
+  const handleAnswerChange = (value: string) => {
+    if (inputLocked) {
+      return
+    }
+    setAnswer(value)
   }
 
   const handleLeave = async () => {
@@ -230,8 +291,9 @@ export default function PlayPage() {
           prompt={question.prompt}
           answer={answer}
           inputRef={inputRef}
-          submitDisabled={submitting || status !== "connected"}
-          onAnswerChange={setAnswer}
+          submitDisabled={submitting || inputLocked || status !== "connected"}
+          inputDisabled={inputLocked}
+          onAnswerChange={handleAnswerChange}
           onSubmit={handleSubmit}
         />
       ) : null}

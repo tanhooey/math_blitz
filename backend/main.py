@@ -770,12 +770,16 @@ async def handle_submit_answer(websocket: WebSocket, lobby: Lobby, session: Sess
     if winner_payload is None:
         return
 
-    await broadcast_lobby(lobby, lobby_event("round_won", winner_payload))
-    if next_question_payload is not None:
-        await broadcast_lobby(lobby, lobby_event("question", next_question_payload))
-    if finished is not None:
-        await broadcast_lobby(lobby, lobby_event("match_finished", finished))
-        await broadcast_lobby_state(lobby)
+    # Keep round_won / question / match_finished in order when two wins land
+    # back-to-back. State mutation stays on lobby.lock; this lock only
+    # serializes the follow-up broadcasts for this lobby.
+    async with lobby.broadcast_lock:
+        await broadcast_lobby(lobby, lobby_event("round_won", winner_payload))
+        if next_question_payload is not None:
+            await broadcast_lobby(lobby, lobby_event("question", next_question_payload))
+        if finished is not None:
+            await broadcast_lobby(lobby, lobby_event("match_finished", finished))
+            await broadcast_lobby_state(lobby)
 
 
 @app.websocket("/ws/{game_id}")

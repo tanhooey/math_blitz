@@ -61,6 +61,7 @@ class Lobby:
         self.host_session_id: Optional[str] = None
         self.connected: set[str] = set()
         self.lock = asyncio.Lock()
+        self.broadcast_lock = asyncio.Lock()
         self.countdown_task: Optional[asyncio.Task] = None
         self.timer_task: Optional[asyncio.Task] = None
         self.win_mode = normalize_win_mode(win_mode)
