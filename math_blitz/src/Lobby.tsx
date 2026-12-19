@@ -1,35 +1,27 @@
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import type { FormEvent } from "react"
 import { Link, useNavigate, useParams } from "react-router"
 import Button from "./components/Button"
 import TextInput from "./components/TextInput"
 import { apiRequest } from "./util_functions/api.ts"
-import {
-    isLobbyEvent,
-    lobbySocketUrl,
-    type LobbyPlayer,
-    type LobbyState,
-} from "./util_functions/lobby_protocol.ts"
-
-type ConnectionStatus = "connecting" | "connected" | "reconnecting" | "disconnected" | "error"
-
-function applyPlayerList(
-    players: LobbyPlayer[],
-    updater: (players: LobbyPlayer[]) => LobbyPlayer[],
-): LobbyPlayer[] {
-    return updater(players.map((player) => ({ ...player })))
-}
+import { isActiveMatch } from "./util_functions/lobby_protocol.ts"
+import { useLobbySocket } from "./util_functions/use_lobby_socket.ts"
 
 export default function Lobby() {
     const { gameId } = useParams()
     const navigate = useNavigate()
-    const socketRef = useRef<WebSocket | null>(null)
-    const leavingRef = useRef(false)
-    const [lobby, setLobby] = useState<LobbyState | null>(null)
-    const [status, setStatus] = useState<ConnectionStatus>("connecting")
-    const [errorMessage, setErrorMessage] = useState<string | null>(null)
     const [copyLabel, setCopyLabel] = useState("Copy code")
     const [nameError, setNameError] = useState<string | null>(null)
+    const [roundCount, setRoundCount] = useState(10)
+    const [difficulty, setDifficulty] = useState("medium")
+
+    const {
+        lobby,
+        status,
+        errorMessage,
+        sendEvent,
+        markLeaving,
+    } = useLobbySocket(gameId, () => navigate("/"))
 
     const you = lobby?.you ?? null
     const isHost = Boolean(you?.is_host)
@@ -50,185 +42,10 @@ export default function Lobby() {
     }, [status])
 
     useEffect(() => {
-        if (!gameId) {
-            return
+        if (gameId && lobby && isActiveMatch(lobby.status)) {
+            navigate(`/${gameId}/play`)
         }
-
-        let cancelled = false
-        let retryTimer: number | undefined
-        let retryAttempt = 0
-        leavingRef.current = false
-
-        const applySnapshot = (snapshot: LobbyState) => {
-            setLobby(snapshot)
-            setErrorMessage(null)
-        }
-
-        const handleEvent = (raw: unknown) => {
-            if (!isLobbyEvent(raw)) {
-                return
-            }
-
-            if (raw.type === "lobby_state") {
-                applySnapshot(raw.payload)
-                return
-            }
-
-            if (raw.type === "error") {
-                setErrorMessage(raw.payload.message)
-                setStatus("error")
-                return
-            }
-
-            if (raw.type === "left_lobby") {
-                leavingRef.current = true
-                navigate("/")
-                return
-            }
-
-            setLobby((current) => {
-                if (!current) {
-                    return current
-                }
-
-                if (raw.type === "player_joined") {
-                    const exists = current.players.some((player) => player.player_id === raw.payload.player.player_id)
-                    const players = exists
-                        ? current.players.map((player) =>
-                            player.player_id === raw.payload.player.player_id ? raw.payload.player : player,
-                        )
-                        : [...current.players, raw.payload.player]
-                    return { ...current, players }
-                }
-
-                if (raw.type === "player_left") {
-                    const players = current.players.filter((player) => player.player_id !== raw.payload.player_id)
-                    const youStillHere = current.you.player_id !== raw.payload.player_id
-                    return {
-                        ...current,
-                        players,
-                        host_player_id: raw.payload.host_player_id,
-                        you: youStillHere
-                            ? {
-                                ...current.you,
-                                is_host: current.you.player_id === raw.payload.host_player_id,
-                            }
-                            : current.you,
-                    }
-                }
-
-                if (raw.type === "player_name_updated") {
-                    const players = applyPlayerList(current.players, (list) =>
-                        list.map((player) =>
-                            player.player_id === raw.payload.player_id
-                                ? { ...player, name: raw.payload.name }
-                                : player,
-                        ),
-                    )
-                    return {
-                        ...current,
-                        players,
-                        you: current.you.player_id === raw.payload.player_id
-                            ? { ...current.you, name: raw.payload.name }
-                            : current.you,
-                    }
-                }
-
-                if (raw.type === "host_changed") {
-                    const players = applyPlayerList(current.players, (list) =>
-                        list.map((player) => ({
-                            ...player,
-                            is_host: player.player_id === raw.payload.host_player_id,
-                        })),
-                    )
-                    return {
-                        ...current,
-                        players,
-                        host_player_id: raw.payload.host_player_id,
-                        you: {
-                            ...current.you,
-                            is_host: current.you.player_id === raw.payload.host_player_id,
-                        },
-                    }
-                }
-
-                return current
-            })
-        }
-
-        const connectSocket = () => {
-            if (cancelled || leavingRef.current) {
-                return
-            }
-
-            setStatus(retryAttempt === 0 ? "connecting" : "reconnecting")
-            const socket = new WebSocket(lobbySocketUrl(gameId))
-            socketRef.current = socket
-
-            socket.onopen = () => {
-                if (cancelled) {
-                    return
-                }
-                retryAttempt = 0
-                setStatus("connected")
-            }
-
-            socket.onmessage = (event) => {
-                try {
-                    handleEvent(JSON.parse(event.data as string) as unknown)
-                } catch {
-                    setErrorMessage("The lobby sent an unreadable update.")
-                }
-            }
-
-            socket.onerror = () => {
-                if (!cancelled) {
-                    setStatus("error")
-                }
-            }
-
-            socket.onclose = () => {
-                if (cancelled || leavingRef.current) {
-                    return
-                }
-                setStatus("disconnected")
-                const delay = Math.min(1000 * 2 ** retryAttempt, 5000)
-                retryAttempt += 1
-                retryTimer = window.setTimeout(() => {
-                    setStatus("reconnecting")
-                    connectSocket()
-                }, delay)
-            }
-        }
-
-        const loadLobby = async () => {
-            try {
-                const snapshot = await apiRequest<LobbyState>(`/api/lobby/${encodeURIComponent(gameId)}`)
-                if (cancelled) {
-                    return
-                }
-                applySnapshot(snapshot)
-                connectSocket()
-            } catch (error) {
-                if (cancelled) {
-                    return
-                }
-                setStatus("error")
-                setErrorMessage(error instanceof Error ? error.message : "Unable to load this lobby.")
-            }
-        }
-
-        void loadLobby()
-
-        return () => {
-            cancelled = true
-            if (retryTimer !== undefined) {
-                window.clearTimeout(retryTimer)
-            }
-            socketRef.current?.close()
-            socketRef.current = null
-        }
-    }, [gameId, navigate])
+    }, [gameId, lobby, navigate])
 
     const handleCopyCode = async () => {
         if (!gameId) {
@@ -252,24 +69,23 @@ export default function Lobby() {
             setNameError("Name must be at least 3 characters.")
             return
         }
-        const socket = socketRef.current
-        if (!socket || socket.readyState !== WebSocket.OPEN) {
+        if (!sendEvent("update_name", { player_name: playerName })) {
             setNameError("You are not connected to the lobby.")
             return
         }
-        socket.send(JSON.stringify({
-            type: "update_name",
-            payload: { player_name: playerName },
-        }))
         event.currentTarget.reset()
     }
 
+    const handleStartMatch = () => {
+        if (!lobby || lobby.players.length < 1) {
+            return
+        }
+        sendEvent("start_match", { round_count: roundCount, difficulty })
+    }
+
     const handleLeave = async () => {
-        leavingRef.current = true
-        const socket = socketRef.current
-        if (socket && socket.readyState === WebSocket.OPEN) {
-            socket.send(JSON.stringify({ type: "leave_lobby", payload: {} }))
-        } else {
+        markLeaving()
+        if (!sendEvent("leave_lobby")) {
             try {
                 await apiRequest<null>("/api/leave_game", { method: "POST" })
             } catch {
@@ -315,6 +131,44 @@ export default function Lobby() {
                 </ul>
             ) : (
                 <p>Loading lobby…</p>
+            )}
+
+            {isHost ? (
+                <div>
+                    <h2>Start match</h2>
+                    <label className="m-2" htmlFor="round_count">Rounds</label>
+                    <select
+                        id="round_count"
+                        className="p-1 border border-black"
+                        value={roundCount}
+                        onChange={(event) => setRoundCount(Number(event.target.value))}
+                    >
+                        <option value={3}>3</option>
+                        <option value={5}>5</option>
+                        <option value={10}>10</option>
+                    </select>
+                    <label className="m-2" htmlFor="difficulty">Difficulty</label>
+                    <select
+                        id="difficulty"
+                        className="p-1 border border-black"
+                        value={difficulty}
+                        onChange={(event) => setDifficulty(event.target.value)}
+                    >
+                        <option value="easy">Easy</option>
+                        <option value="medium">Medium</option>
+                        <option value="hard">Hard</option>
+                    </select>
+                    <div>
+                        <Button
+                            name={"Start Match"}
+                            onClick={handleStartMatch}
+                            disabled={!lobby || lobby.players.length < 1 || status !== "connected"}
+                        />
+                    </div>
+                    <p>Solo play is allowed. One or more players can start.</p>
+                </div>
+            ) : (
+                lobby && <p role="status">Waiting for the host to start the match.</p>
             )}
 
             <form onSubmit={handleNameUpdate}>
