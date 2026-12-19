@@ -37,9 +37,10 @@ def start_session(client: TestClient) -> None:
     assert response.json()["status"] == "success"
 
 
-def create_lobby(client: TestClient, player_name: str = "Host") -> str:
+def create_lobby(client: TestClient, player_name: str = "Host", **settings) -> str:
     start_session(client)
-    response = client.post("/api/create_game", json={"player_name": player_name})
+    payload = {"player_name": player_name, **settings}
+    response = client.post("/api/create_game", json=payload)
     assert response.status_code == 201
     body = response.json()
     assert body["status"] == "success"
@@ -81,3 +82,20 @@ def solve_question(question: dict) -> int:
     operators = question["operators"]
     assert len(operands) == len(operators) + 1
     return evaluate_expression(operands, operators)
+
+
+def submit_correct(ws, question: dict) -> None:
+    ws.send_json({
+        "type": "submit_answer",
+        "payload": {"question_id": question["question_id"], "answer": solve_question(question)},
+    })
+
+
+def win_questions(ws, first_question: dict, count: int) -> dict:
+    question = first_question
+    for index in range(count):
+        submit_correct(ws, question)
+        receive_until(ws, "round_won")
+        if index < count - 1:
+            question = receive_until(ws, "question")["payload"]
+    return question

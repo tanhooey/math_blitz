@@ -1,4 +1,7 @@
 export type MatchStatus = "WAITING" | "COUNTDOWN" | "IN_PROGRESS" | "FINISHED"
+export type WinMode = "target_score" | "timer"
+export type Difficulty = "easy" | "medium" | "hard"
+export type FinishReason = "target_score" | "time_up"
 
 export type LobbyPlayer = {
     player_id: string
@@ -14,10 +17,20 @@ export type ScoreEntry = {
     score: number
 }
 
+export type LeaderboardEntry = {
+    rank: number
+    player_id: string
+    name: string | null
+    score: number
+    accuracy: number | null
+    fastest_correct_ms: number | null
+    correct_answers: number
+    total_attempts: number
+}
+
 export type Question = {
     question_id: string
     round: number
-    total_rounds: number
     prompt: string
     operands: number[]
     operators: string[]
@@ -29,13 +42,26 @@ export type LobbyState = {
     you: LobbyPlayer
     players: LobbyPlayer[]
     status: MatchStatus
-    round_count: number
+    win_mode: WinMode
+    target_score: number
+    time_limit_seconds: number
     difficulty: string
     current_round: number
     countdown_seconds: number
+    ends_at: number | null
+    remaining_seconds: number
     question: Question | null
     scores: ScoreEntry[]
+    leaderboard: LeaderboardEntry[]
     last_winner_player_id: string | null
+    finish_reason: FinishReason | null
+}
+
+export type MatchSettings = {
+    win_mode: WinMode
+    target_score: number
+    time_limit_seconds: number
+    difficulty: string
 }
 
 export type LobbyEvent =
@@ -45,11 +71,12 @@ export type LobbyEvent =
     | { type: "player_name_updated"; payload: { player_id: string; name: string } }
     | { type: "host_changed"; payload: { host_player_id: string; name: string | null } }
     | { type: "left_lobby"; payload: { game_id: string } }
-    | { type: "match_countdown"; payload: { seconds: number; round_count: number; difficulty: string; status: MatchStatus; scores: ScoreEntry[] } }
-    | { type: "question"; payload: Question & { scores: ScoreEntry[]; status: MatchStatus } }
-    | { type: "answer_feedback"; payload: { question_id: string; correct: boolean; ignored?: boolean; message: string } }
+    | { type: "match_countdown"; payload: MatchSettings & { seconds: number; status: MatchStatus; scores: ScoreEntry[] } }
+    | { type: "question"; payload: Question & { scores: ScoreEntry[]; status: MatchStatus; win_mode: WinMode; target_score: number; time_limit_seconds: number; ends_at: number | null; remaining_seconds: number } }
+    | { type: "answer_feedback"; payload: { question_id: string; correct: boolean; ignored?: boolean; penalty?: number; score?: number; message: string } }
+    | { type: "scores_updated"; payload: { scores: ScoreEntry[]; player_id: string; penalty: number } }
     | { type: "round_won"; payload: { question_id: string; round: number; winner_player_id: string; winner_name: string | null; scores: ScoreEntry[] } }
-    | { type: "match_finished"; payload: { scores: ScoreEntry[]; round_count: number; last_winner_player_id: string | null } }
+    | { type: "match_finished"; payload: { scores: ScoreEntry[]; leaderboard: LeaderboardEntry[]; win_mode: WinMode; target_score: number; time_limit_seconds: number; difficulty: string; finish_reason: FinishReason | null; last_winner_player_id: string | null; status: MatchStatus } }
     | { type: "returned_to_lobby"; payload: { game_id: string; status: MatchStatus } }
     | { type: "error"; payload: { message: string } }
 
@@ -69,4 +96,32 @@ export function isLobbyEvent(value: unknown): value is LobbyEvent {
 
 export function isActiveMatch(status: MatchStatus | undefined): boolean {
     return status === "COUNTDOWN" || status === "IN_PROGRESS" || status === "FINISHED"
+}
+
+export function formatAccuracy(accuracy: number | null): string {
+    if (accuracy === null) {
+        return "—"
+    }
+    return `${accuracy}%`
+}
+
+export function formatFastest(fastestMs: number | null): string {
+    if (fastestMs === null) {
+        return "—"
+    }
+    return `${(fastestMs / 1000).toFixed(2)}s`
+}
+
+export function formatWinCondition(settings: Pick<LobbyState, "win_mode" | "target_score" | "time_limit_seconds">): string {
+    if (settings.win_mode === "timer") {
+        return `Timer · ${settings.time_limit_seconds}s`
+    }
+    return `First to ${settings.target_score}`
+}
+
+export function remainingFromDeadline(endsAt: number | null, fallback: number): number {
+    if (endsAt === null) {
+        return fallback
+    }
+    return Math.max(0, Math.ceil(endsAt - Date.now() / 1000))
 }

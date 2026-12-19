@@ -11,7 +11,9 @@ from util.problem_generator import (
     evaluate_problem,
     generate_problem,
     normalize_difficulty,
-    normalize_round_count,
+    normalize_target_score,
+    normalize_time_limit_seconds,
+    normalize_win_mode,
 )
 
 
@@ -28,6 +30,7 @@ def _assert_problem_shape(problem: Problem, difficulty: str) -> None:
     assert low <= problem.answer <= high
     public = problem.public_payload()
     assert "answer" not in public
+    assert "total_rounds" not in public
     assert public["prompt"] == problem.prompt
     assert public["operands"] == list(problem.operands)
     assert public["question_id"] == problem.question_id
@@ -41,7 +44,6 @@ def test_generated_problems_have_exact_integer_answers():
             problem = generate_problem(
                 question_id=f"{difficulty}-{round_number}",
                 round_number=round_number,
-                total_rounds=40,
                 difficulty=difficulty,
                 rng=rng,
             )
@@ -57,21 +59,18 @@ def test_operand_counts_follow_difficulty():
         easy_counts.add(len(generate_problem(
             question_id=f"easy-{index}",
             round_number=1,
-            total_rounds=1,
             difficulty="easy",
             rng=rng,
         ).operands))
         medium_counts.add(len(generate_problem(
             question_id=f"medium-{index}",
             round_number=1,
-            total_rounds=1,
             difficulty="medium",
             rng=rng,
         ).operands))
         hard_counts.add(len(generate_problem(
             question_id=f"hard-{index}",
             round_number=1,
-            total_rounds=1,
             difficulty="hard",
             rng=rng,
         ).operands))
@@ -89,7 +88,6 @@ def test_answer_range_bounds_per_difficulty():
             problem = generate_problem(
                 question_id=f"{difficulty}-range-{index}",
                 round_number=1,
-                total_rounds=1,
                 difficulty=difficulty,
                 rng=rng,
             )
@@ -106,7 +104,6 @@ def test_division_steps_are_exact_integers():
             problem = generate_problem(
                 question_id=f"div-{difficulty}-{index}",
                 round_number=1,
-                total_rounds=1,
                 difficulty=difficulty,
                 rng=rng,
             )
@@ -142,7 +139,6 @@ def test_evaluate_problem_uses_standard_precedence():
     problem = Problem(
         question_id="precedence",
         round_number=1,
-        total_rounds=1,
         operands=(3, 5, 2, 4),
         operators=("+", "-", "*"),
         answer=0,
@@ -158,7 +154,6 @@ def test_fallback_still_satisfies_constraints(monkeypatch):
         problem = generate_problem(
             question_id=f"fallback-{difficulty}",
             round_number=1,
-            total_rounds=1,
             difficulty=difficulty,
             rng=rng,
         )
@@ -166,17 +161,29 @@ def test_fallback_still_satisfies_constraints(monkeypatch):
         assert set(problem.operators) <= {"+"}
 
 
-def test_round_count_and_difficulty_validation():
-    assert normalize_round_count(None) == 10
+def test_match_setting_validation():
+    assert normalize_target_score(None) == 15
     assert normalize_difficulty(None) == "medium"
+    assert normalize_win_mode(None) == "target_score"
+    assert normalize_time_limit_seconds(None) == 60
     assert MAX_GENERATION_ATTEMPTS == 100
     try:
-        normalize_round_count(0)
-        raise AssertionError("Expected invalid round_count to fail")
+        normalize_target_score(10)
+        raise AssertionError("Expected invalid target_score to fail")
     except ValueError:
         pass
     try:
         normalize_difficulty("extreme")
         raise AssertionError("Expected invalid difficulty to fail")
+    except ValueError:
+        pass
+    try:
+        normalize_win_mode("rounds")
+        raise AssertionError("Expected invalid win_mode to fail")
+    except ValueError:
+        pass
+    try:
+        normalize_time_limit_seconds(90)
+        raise AssertionError("Expected invalid time_limit_seconds to fail")
     except ValueError:
         pass

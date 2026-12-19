@@ -3,6 +3,12 @@ import type { FormEvent } from "react"
 import { Link, useNavigate, useParams } from "react-router"
 import Button from "./components/Button"
 import { apiRequest } from "./util_functions/api.ts"
+import {
+    formatAccuracy,
+    formatFastest,
+    formatWinCondition,
+    remainingFromDeadline,
+} from "./util_functions/lobby_protocol.ts"
 import { useLobbySocket } from "./util_functions/use_lobby_socket.ts"
 
 export default function Game() {
@@ -13,6 +19,7 @@ export default function Game() {
     const [feedback, setFeedback] = useState<string | null>(null)
     const [roundBanner, setRoundBanner] = useState<string | null>(null)
     const [countdownLeft, setCountdownLeft] = useState<number | null>(null)
+    const [timerTick, setTimerTick] = useState(0)
 
     const {
         lobby,
@@ -36,6 +43,7 @@ export default function Game() {
         if (event.type === "question") {
             setAnswer("")
             setFeedback(null)
+            setRoundBanner(null)
         }
         if (event.type === "match_countdown") {
             setCountdownLeft(event.payload.seconds)
@@ -51,6 +59,7 @@ export default function Game() {
 
     const isHost = Boolean(lobby?.you.is_host)
     const question = lobby?.question ?? null
+    const leaderboard = lobby?.leaderboard ?? []
 
     const statusLabel = useMemo(() => {
         switch (status) {
@@ -85,6 +94,24 @@ export default function Game() {
         }, 1000)
         return () => window.clearInterval(timer)
     }, [lobby?.status, lobby?.countdown_seconds])
+
+    useEffect(() => {
+        if (lobby?.status !== "IN_PROGRESS" || lobby.win_mode !== "timer") {
+            return
+        }
+        const timer = window.setInterval(() => {
+            setTimerTick((current) => current + 1)
+        }, 250)
+        return () => window.clearInterval(timer)
+    }, [lobby?.status, lobby?.win_mode, lobby?.ends_at, lobby?.remaining_seconds])
+
+    const timerLeft = useMemo(() => {
+        if (lobby?.status !== "IN_PROGRESS" || lobby.win_mode !== "timer") {
+            return null
+        }
+        // timerTick forces a fresh Date.now() read even when lobby is unchanged.
+        return remainingFromDeadline(lobby.ends_at, lobby.remaining_seconds) + (timerTick - timerTick)
+    }, [lobby, timerTick])
 
     useEffect(() => {
         if (question) {
@@ -141,13 +168,23 @@ export default function Game() {
                 <p role="status">Trying to restore the live match connection.</p>
             )}
 
-            {lobby && (
+            {lobby && lobby.status !== "FINISHED" && (
                 <>
                     <p>
-                        Round {lobby.status === "COUNTDOWN" ? 0 : lobby.current_round} / {lobby.round_count}
+                        Question {lobby.status === "COUNTDOWN" ? 0 : lobby.current_round}
+                        {" · "}
+                        {formatWinCondition(lobby)}
                         {" · "}
                         Difficulty: {lobby.difficulty}
                     </p>
+                    {lobby.win_mode === "timer" && lobby.status === "IN_PROGRESS" && (
+                        <p role="status">Time left: {timerLeft ?? lobby.remaining_seconds}s</p>
+                    )}
+                    {lobby.win_mode === "target_score" && (
+                        <p>
+                            Race to {lobby.target_score} points. Your score: {lobby.you.score}
+                        </p>
+                    )}
                     <h2>Scores</h2>
                     <ul>
                         {lobby.scores.map((entry) => (
@@ -156,6 +193,7 @@ export default function Game() {
                                 {entry.player_id === lobby.you.player_id ? " (you)" : ""}
                                 {": "}
                                 {entry.score}
+                                {lobby.win_mode === "target_score" ? ` / ${lobby.target_score}` : ""}
                             </li>
                         ))}
                     </ul>
@@ -198,19 +236,42 @@ export default function Game() {
             {lobby?.status === "FINISHED" && (
                 <div>
                     <h2>Match finished</h2>
-                    <ol>
-                        {[...lobby.scores]
-                            .sort((left, right) => right.score - left.score)
-                            .map((entry) => (
-                                <li key={entry.player_id}>
-                                    {entry.name || "Unnamed player"}: {entry.score}
-                                </li>
+                    <p>
+                        {lobby.finish_reason === "time_up"
+                            ? "Time is up. Highest score wins."
+                            : `A player reached ${lobby.target_score} points.`}
+                    </p>
+                    <table className="mx-auto my-4 border-collapse">
+                        <thead>
+                            <tr>
+                                <th className="border border-black px-3 py-1">Rank</th>
+                                <th className="border border-black px-3 py-1">Player</th>
+                                <th className="border border-black px-3 py-1">Score</th>
+                                <th className="border border-black px-3 py-1">Accuracy</th>
+                                <th className="border border-black px-3 py-1">Fastest</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {leaderboard.map((entry) => (
+                                <tr key={entry.player_id}>
+                                    <td className="border border-black px-3 py-1">{entry.rank}</td>
+                                    <td className="border border-black px-3 py-1">
+                                        {entry.name || "Unnamed player"}
+                                        {entry.player_id === lobby.you.player_id ? " (you)" : ""}
+                                    </td>
+                                    <td className="border border-black px-3 py-1">{entry.score}</td>
+                                    <td className="border border-black px-3 py-1">{formatAccuracy(entry.accuracy)}</td>
+                                    <td className="border border-black px-3 py-1">{formatFastest(entry.fastest_correct_ms)}</td>
+                                </tr>
                             ))}
-                    </ol>
+                        </tbody>
+                    </table>
                     {isHost ? (
                         <>
                             <Button name={"Play again"} onClick={() => sendEvent("play_again", {
-                                round_count: lobby.round_count,
+                                win_mode: lobby.win_mode,
+                                target_score: lobby.target_score,
+                                time_limit_seconds: lobby.time_limit_seconds,
                                 difficulty: lobby.difficulty,
                             })} />
                             <Button name={"Return to lobby"} onClick={() => sendEvent("return_to_lobby")} />
@@ -218,6 +279,7 @@ export default function Game() {
                     ) : (
                         <p role="status">Waiting for the host to play again or return to the lobby.</p>
                     )}
+                    <Button name={"Return to home"} onClick={() => { void handleLeave() }} />
                 </div>
             )}
 

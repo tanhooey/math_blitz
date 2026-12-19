@@ -8,6 +8,8 @@ from tests.conftest import (
     receive_until,
     solve_question,
     start_session,
+    submit_correct,
+    win_questions,
 )
 
 
@@ -21,10 +23,11 @@ def test_host_can_start_solo_match(client):
     with lobby_websocket(client, game_id) as ws:
         snapshot = ws.receive_json()
         assert snapshot["payload"]["status"] == "WAITING"
-        question_event = start_match(ws, round_count=3, difficulty="easy")
+        assert snapshot["payload"]["target_score"] == 15
+        question_event = start_match(ws, difficulty="easy")
         question = question_event["payload"]
         assert question["round"] == 1
-        assert question["total_rounds"] == 3
+        assert "total_rounds" not in question
         assert question["question_id"]
         assert "answer" not in question
         lobby = client.get(f"/api/lobby/{game_id}").json()["data"]
@@ -53,7 +56,7 @@ def test_start_match_rejected_when_already_in_progress(client):
     game_id = create_lobby(client, "Ada")
     with lobby_websocket(client, game_id) as ws:
         ws.receive_json()
-        start_match(ws, round_count=2)
+        start_match(ws)
         ws.send_json({"type": "start_match", "payload": {}})
         error = receive_until(ws, "error")
         assert error["payload"]["message"] == "A match is already in progress."
@@ -69,7 +72,7 @@ def test_players_receive_the_same_question(client):
         with lobby_websocket(guest, game_id) as guest_ws:
             guest_ws.receive_json()
             receive_until(host_ws, "lobby_state")
-            host_ws.send_json({"type": "start_match", "payload": {"round_count": 4}})
+            host_ws.send_json({"type": "start_match", "payload": {}})
             host_question = receive_until(host_ws, "question")["payload"]
             guest_question = receive_until(guest_ws, "question")["payload"]
             assert host_question["question_id"] == guest_question["question_id"]
@@ -89,7 +92,7 @@ def test_wrong_answer_gives_feedback_without_advancing(client):
         with lobby_websocket(guest, game_id) as guest_ws:
             guest_ws.receive_json()
             receive_until(host_ws, "lobby_state")
-            host_ws.send_json({"type": "start_match", "payload": {"round_count": 3}})
+            host_ws.send_json({"type": "start_match", "payload": {}})
             question = receive_until(host_ws, "question")["payload"]
             receive_until(guest_ws, "question")
 
@@ -100,6 +103,7 @@ def test_wrong_answer_gives_feedback_without_advancing(client):
             feedback = receive_until(guest_ws, "answer_feedback")
             assert feedback["payload"]["correct"] is False
             assert feedback["payload"]["question_id"] == question["question_id"]
+            assert feedback["payload"]["penalty"] == 0
 
             lobby = client.get(f"/api/lobby/{game_id}").json()["data"]
             assert lobby["status"] == "IN_PROGRESS"
@@ -117,7 +121,7 @@ def test_first_correct_answer_wins_and_advances_for_everyone(client):
         with lobby_websocket(guest, game_id) as guest_ws:
             guest_ws.receive_json()
             receive_until(host_ws, "lobby_state")
-            host_ws.send_json({"type": "start_match", "payload": {"round_count": 3}})
+            host_ws.send_json({"type": "start_match", "payload": {}})
             first = receive_until(host_ws, "question")["payload"]
             receive_until(guest_ws, "question")
 
@@ -168,7 +172,7 @@ def test_duplicate_correct_answers_do_not_award_two_points(client):
         with lobby_websocket(guest, game_id) as guest_ws:
             guest_ws.receive_json()
             receive_until(host_ws, "lobby_state")
-            host_ws.send_json({"type": "start_match", "payload": {"round_count": 2}})
+            host_ws.send_json({"type": "start_match", "payload": {}})
             question = receive_until(host_ws, "question")["payload"]
             receive_until(guest_ws, "question")
             answer = solve_question(question)
@@ -191,27 +195,17 @@ def test_duplicate_correct_answers_do_not_award_two_points(client):
             assert scores["Bea"] == 0
 
 
-def test_match_completes_after_final_round(client):
-    game_id = create_lobby(client, "Ada")
+def test_match_continues_until_target_score(client):
+    game_id = create_lobby(client, "Ada", target_score=15)
     with lobby_websocket(client, game_id) as ws:
         ws.receive_json()
-        question = start_match(ws, round_count=2, difficulty="easy")["payload"]
-        ws.send_json({
-            "type": "submit_answer",
-            "payload": {"question_id": question["question_id"], "answer": solve_question(question)},
-        })
-        receive_until(ws, "round_won")
-        second = receive_until(ws, "question")["payload"]
-        assert second["round"] == 2
-        ws.send_json({
-            "type": "submit_answer",
-            "payload": {"question_id": second["question_id"], "answer": solve_question(second)},
-        })
-        finished = receive_until(ws, "match_finished")["payload"]
-        assert finished["scores"][0]["score"] == 2
+        question = start_match(ws, difficulty="easy")["payload"]
+        win_questions(ws, question, 5)
         lobby = client.get(f"/api/lobby/{game_id}").json()["data"]
-        assert lobby["status"] == "FINISHED"
-        assert lobby["question"] is None
+        assert lobby["status"] == "IN_PROGRESS"
+        assert lobby["current_round"] == 6
+        assert lobby["scores"][0]["score"] == 5
+        assert lobby["question"] is not None
 
 
 def test_reconnect_restores_active_match_state(client):
@@ -224,7 +218,7 @@ def test_reconnect_restores_active_match_state(client):
         with lobby_websocket(guest, game_id) as guest_ws:
             guest_ws.receive_json()
             receive_until(host_ws, "lobby_state")
-            host_ws.send_json({"type": "start_match", "payload": {"round_count": 3}})
+            host_ws.send_json({"type": "start_match", "payload": {}})
             question = receive_until(host_ws, "question")["payload"]
             receive_until(guest_ws, "question")
             guest_ws.send_json({
@@ -250,7 +244,7 @@ def test_join_rejected_while_match_in_progress(client):
     game_id = create_lobby(client, "Ada")
     with lobby_websocket(client, game_id) as ws:
         ws.receive_json()
-        start_match(ws, round_count=2)
+        start_match(ws)
         outsider = TestClient(main.app, base_url="https://testserver")
         start_session(outsider)
         response = outsider.post("/api/join_game", json={"player_name": "Cara", "game_id": game_id})
@@ -259,15 +253,13 @@ def test_join_rejected_while_match_in_progress(client):
 
 
 def test_host_can_return_to_lobby_after_finish(client):
-    game_id = create_lobby(client, "Ada")
+    game_id = create_lobby(client, "Ada", target_score=15)
     with lobby_websocket(client, game_id) as ws:
         ws.receive_json()
-        question = start_match(ws, round_count=1)["payload"]
-        ws.send_json({
-            "type": "submit_answer",
-            "payload": {"question_id": question["question_id"], "answer": solve_question(question)},
-        })
-        receive_until(ws, "match_finished")
+        question = start_match(ws)["payload"]
+        win_questions(ws, question, 15)
+        finished = receive_until(ws, "match_finished")
+        assert finished["payload"]["finish_reason"] == "target_score"
         ws.send_json({"type": "return_to_lobby", "payload": {}})
         returned = receive_until(ws, "returned_to_lobby")
         assert returned["payload"]["status"] == "WAITING"

@@ -10,7 +10,16 @@ MathBlitz is a browser-based multiplayer math game. Players create or join a lob
   - Everyone in the lobby sees the same question at the same time.
   - The first player to answer correctly scores the point.
   - That question immediately disappears from every screen, and a new question appears for everyone.
-- The server is the source of truth for sessions, lobbies, questions, answers, and scores.
+- Questions are generated infinitely until the match win condition is met. There is no question-count / round-limit win mode.
+- The host chooses a win mode at lobby creation and can change it in the lobby before a match starts:
+  - **Target score:** first player to reach `15` or `30` points wins immediately.
+  - **Timer:** questions continue until `60` or `120` seconds expire. Highest score wins.
+- Scoring:
+  - A correct answer that claims the question awards `+1`.
+  - The first wrong guess by a player on a given question has **no penalty**.
+  - Each later wrong guess by that player on the same question deducts `1` point. Scores may go negative.
+  - Wrong-guess counts reset when the next question starts or the match resets.
+- The server is the source of truth for sessions, lobbies, questions, answers, scores, timers, and results.
 
 ## Tech stack and local setup
 
@@ -103,9 +112,9 @@ HTTP status codes:
 Current REST routes:
 
 - `GET /api/start_session` — idempotent. Reuse a valid `session_id` cookie when it maps to an existing session. Mint a new session and cookie only when no valid session exists.
-- `POST /api/create_game` — body `{ "player_name": "..." }`. Success data: `{ "game_id": "<lobby_code>" }`.
+- `POST /api/create_game` — body `{ "player_name": "...", "win_mode": "target_score" | "timer", "target_score": 15 | 30, "time_limit_seconds": 60 | 120, "difficulty": "easy" | "medium" | "hard" }`. Omitted settings default to `win_mode=target_score`, `target_score=15`, `time_limit_seconds=60`, and `difficulty=medium`. Invalid values return HTTP `400`. Success data: `{ "game_id": "<lobby_code>" }`.
 - `POST /api/join_game` — body `{ "player_name": "...", "game_id": "..." }`. Success data: `{ "game_id": "<lobby_code>" }`.
-- `GET /api/lobby/{game_id}` — lobby snapshot for a session that belongs to that lobby. Success data includes `game_id`, `host_player_id`, `you`, and `players`.
+- `GET /api/lobby/{game_id}` — lobby snapshot for a session that belongs to that lobby. Success data includes `game_id`, `host_player_id`, `you`, `players`, match settings, scores, and, when `FINISHED`, the ranked `leaderboard`.
 - `POST /api/leave_game` — remove the current session from its lobby.
 
 The frontend must parse this envelope and show the `error` string when a request fails. After create or join succeeds, navigate to `/{game_id}`. During a match, clients use `/{game_id}/play`.
@@ -121,21 +130,23 @@ Client events:
 - `sync` — request a fresh lobby snapshot
 - `update_name` — payload `{ "player_name": "..." }`
 - `leave_lobby` — intentional leave
-- `start_match` — host only. Optional payload `{ "round_count": 10, "difficulty": "medium" }`. Allowed with 1+ players while the lobby is `WAITING`.
+- `update_settings` — host only, while `WAITING` or `FINISHED`. Payload may include `win_mode`, `target_score`, `time_limit_seconds`, and `difficulty`. Invalid values return an `error` event.
+- `start_match` — host only. Optional payload may override the lobby settings. Allowed with 1+ players while the lobby is `WAITING`.
 - `submit_answer` — payload `{ "question_id": "...", "answer": 12 }`
-- `play_again` — host only, after `FINISHED`
-- `return_to_lobby` — host only, after `FINISHED`; resets the lobby to `WAITING`
+- `play_again` — host only, after `FINISHED`. Optional payload may override settings for the next match.
+- `return_to_lobby` — host only, after `FINISHED`; resets the lobby to `WAITING` and keeps the current settings
 
 Server events:
 
-- `lobby_state` — full snapshot for the receiving player, including match `status`, scores, and the active question when a match is in progress
+- `lobby_state` — full snapshot for the receiving player, including match `status`, settings, scores, timer fields, and the active question when a match is in progress
 - `player_joined` / `player_left` / `player_name_updated` / `host_changed`
 - `left_lobby` — acknowledgement for the leaving player
-- `match_countdown` — match is starting; payload includes `seconds`, `round_count`, and `difficulty`
-- `question` — the shared active question for every player (`question_id`, `round`, `prompt`, operands). The answer is never sent to clients.
-- `answer_feedback` — private result for the submitting player
+- `match_countdown` — match is starting; payload includes `seconds`, `win_mode`, `target_score`, `time_limit_seconds`, and `difficulty`
+- `question` — the shared active question for every player (`question_id`, `round`, `prompt`, operands). The answer is never sent to clients. Timer matches also include `ends_at` and `remaining_seconds`.
+- `answer_feedback` — private result for the submitting player. Wrong answers include `penalty` (`0` or `1`) and the player's updated `score`.
+- `scores_updated` — broadcast when a repeat wrong guess changes a score
 - `round_won` — first correct answer for the active `question_id`; includes updated scores
-- `match_finished` — final scores after the last round is claimed
+- `match_finished` — ranked leaderboard, stats, and `finish_reason` (`target_score` or `time_up`)
 - `returned_to_lobby` — lobby reset to `WAITING`
 - `error` — payload `{ "message": "..." }`
 
@@ -143,12 +154,17 @@ A brief disconnect starts a short reconnect grace period. Reloading with a valid
 
 ### State conventions
 
-- Session, lobby membership, questions, answers, and scores are **server-authoritative**.
-- The browser may cache UI state, but it must not decide who scored or which question is active.
+- Session, lobby membership, questions, answers, scores, timers, and results are **server-authoritative**.
+- The browser may cache UI state, but it must not decide who scored, which question is active, or when a timer expires.
 - `GET /api/start_session` must not wipe an existing player's name or lobby.
 - Match status moves through `WAITING` → `COUNTDOWN` → `IN_PROGRESS` → `FINISHED`.
 - The first correct `submit_answer` for the active `question_id` wins the point. Later or stale submissions for that `question_id` are ignored.
-- Reloading during a match restores the current question, round, and scores from the server snapshot.
+- Questions keep a 1-indexed `round` / `current_round` for display. There is no `total_rounds` cap.
+- Target-score matches end as soon as a player's score reaches `target_score`. Timer matches start a server deadline when the first question is issued and end when that deadline expires.
+- Reloading during a match restores the current question, round, scores, and remaining timer from the server snapshot.
+- Accuracy is `correct_answers / total_attempts * 100`, rounded to 1 decimal. It is `null` when a player has 0 attempts; the UI shows `—`.
+- Fastest correct answer is the shortest server-measured time from question issue to a winning `submit_answer`, in milliseconds. It is `null` when the player won 0 questions; the UI shows `—`.
+- The ranked leaderboard uses standard competition ranking (`1, 1, 3`). Ties share a rank. Sort order is score descending, then fastest correct answer, then join order.
 
 ## Build roadmap
 
@@ -178,13 +194,13 @@ Work proceeds in this order. Do not start a later phase until the current phase 
 - Accept answers, award the point to the first correct responder, and immediately replace the question for everyone.
 - Reject late or duplicate answers after a question has been claimed.
 - Wrong answers give feedback to that player only and leave the question active.
-- After the configured round count, show a finished view with play-again and return-to-lobby controls.
 
 ### Phase 4: Scoring, Win Conditions & Post-Game
 
-- Track per-player scores on the server.
-- End the match on the agreed win condition (target score or question/time limit).
-- Show results and support returning to the lobby or home screen.
+- Track per-player scores on the server, including the free first wrong guess and `-1` for each later wrong guess on the same question.
+- End the match on the agreed win condition: target score (`15` or `30`) or timer (`60s` or `120s`). Questions continue infinitely until that condition is met.
+- Show a ranked post-game leaderboard with ties, accuracy, and fastest correct answer.
+- Support Play Again, Return to Lobby, and Return to Home.
 
 ### Phase 5: Polish, Testing & Quality of Life
 
