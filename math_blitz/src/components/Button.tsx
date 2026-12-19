@@ -5,7 +5,7 @@ export default function Button({
 }: {
     name: string
     type?: "button" | "submit" | "reset"
-    onClick?: () => {} | void
+    onClick?: () => void
 }) {
 
     return <>
