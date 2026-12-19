@@ -1,4 +1,4 @@
-export default function TextInput({ fieldLabel, onChangeFunction }: { fieldLabel: string, onChangeFunction?: (() => {})}) {
+export default function TextInput({ fieldLabel, onChangeFunction }: { fieldLabel: string, onChangeFunction?: () => void }) {
     const name = fieldLabel.replace(" ", "_")
     return (
         <>
