@@ -5,7 +5,8 @@ from contextlib import asynccontextmanager
 from typing import Annotated, Dict, Optional
 from fastapi import FastAPI, WebSocket, Response, Cookie, HTTPException, WebSocketDisconnect, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from util import Lobby, Session
 from util import get_random_string
 from util import (
@@ -46,9 +47,48 @@ BASE_DIR = Path(__file__).resolve().parent
 load_dotenv(BASE_DIR.parent / ".env")
 
 
-origins = [
-    "http://localhost:5173",
-]
+def cors_origins() -> list[str]:
+    raw = os.getenv("CORS_ORIGINS", "http://localhost:5173")
+    origins = [origin.strip() for origin in raw.split(",") if origin.strip()]
+    return origins or ["http://localhost:5173"]
+
+
+def resolve_ssl_file(path_value: str | None) -> Path | None:
+    if not path_value or not path_value.strip():
+        return None
+    candidate = Path(path_value.strip())
+    if not candidate.is_absolute():
+        candidate = BASE_DIR.parent / candidate
+    return candidate if candidate.is_file() else None
+
+
+def resolve_static_dir() -> Path | None:
+    candidates: list[Path] = []
+    configured = os.getenv("STATIC_DIR")
+    if configured and configured.strip():
+        candidates.append(Path(configured.strip()))
+    candidates.extend([
+        BASE_DIR.parent / "math_blitz" / "dist",
+        Path("/app/static"),
+    ])
+    for candidate in candidates:
+        if candidate.is_dir() and (candidate / "index.html").is_file():
+            return candidate.resolve()
+    return None
+
+
+def request_is_https(request: Request) -> bool:
+    forwarded = request.headers.get("x-forwarded-proto")
+    if forwarded:
+        return forwarded.split(",")[0].strip().lower() == "https"
+    return request.url.scheme == "https"
+
+
+def server_port() -> int:
+    try:
+        return int(os.getenv("PORT", "8000"))
+    except ValueError:
+        return 8000
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
@@ -70,7 +110,7 @@ app = FastAPI(lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=origins,
+    allow_origins=cors_origins(),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -491,8 +531,17 @@ async def leave_current_lobby_if_needed(session: Session, next_game_id: str | No
         await remove_player_from_lobby(session.session_id)
 
 
+@app.get("/api/health")
+def health() -> ResponseEnvelope[dict]:
+    return ResponseEnvelope(status="ok", data={"healthy": True}, error=None)
+
+
 @app.get("/api/start_session")
-def start_session(response: Response, session_id: Annotated[str | None, Cookie()] = None) -> ResponseEnvelope[None]:
+def start_session(
+    request: Request,
+    response: Response,
+    session_id: Annotated[str | None, Cookie()] = None,
+) -> ResponseEnvelope[None]:
     # Reuse a valid existing session so name/lobby state is preserved.
     if not session_id or session_id not in sessions:
         session_id = get_random_string(8)
@@ -500,13 +549,14 @@ def start_session(response: Response, session_id: Annotated[str | None, Cookie()
             session_id = get_random_string(16)
         sessions[session_id] = Session(session_id)
 
+    https = request_is_https(request)
     response.set_cookie(
         key="session_id",
         value=session_id,
         # SECURITY CRITICAL SETTINGS:
         httponly=True,  # Prevents JavaScript from reading this (stops XSS)
-        secure=True,    # Only sends cookie over HTTPS
-        samesite="none",  # Protects against CSRF attacks
+        secure=https,    # Only sends cookie over HTTPS, including Render's forwarded proto
+        samesite="none" if https else "lax",
         max_age=3600    # Cookie expires in 1 hour (persistence)
     )
 
@@ -790,7 +840,9 @@ async def websocket_endpoint(
                 await websocket.close(code=WS_CLOSE_FORBIDDEN)
                 return
 
-            if event_type == "sync":
+            if event_type == "ping":
+                await websocket.send_json(lobby_event("pong", {}))
+            elif event_type == "sync":
                 await websocket.send_json(lobby_event("lobby_state", lobby_state_payload(lobby, current_session)))
             elif event_type == "update_name":
                 new_name = payload.get("player_name")
@@ -882,23 +934,48 @@ async def websocket_endpoint(
             schedule_reconnect_grace(session_id, game_id)
 
 
+STATIC_DIR = resolve_static_dir()
+if STATIC_DIR is not None:
+    assets_dir = STATIC_DIR / "assets"
+    if assets_dir.is_dir():
+        app.mount("/assets", StaticFiles(directory=assets_dir), name="frontend-assets")
+
+    @app.get("/")
+    async def spa_index():
+        return FileResponse(STATIC_DIR / "index.html")
+
+    @app.get("/{full_path:path}")
+    async def spa_fallback(full_path: str):
+        if full_path == "api" or full_path.startswith("api/") or full_path == "ws" or full_path.startswith("ws/"):
+            raise HTTPException(status_code=404, detail="Not found.")
+
+        candidate = (STATIC_DIR / full_path).resolve()
+        try:
+            candidate.relative_to(STATIC_DIR)
+        except ValueError:
+            raise HTTPException(status_code=404, detail="Not found.")
+
+        if candidate.is_file():
+            return FileResponse(candidate)
+        return FileResponse(STATIC_DIR / "index.html")
+
+
 if __name__ == "__main__":
-    # Get the relative path from .env (e.g., "certs/localhost-key.pem")
-    key_rel_path = os.getenv("SSL_KEY_FILE")
-    cert_rel_path = os.getenv("SSL_CERT_FILE")
+    ssl_key_abs = resolve_ssl_file(os.getenv("SSL_KEY_FILE"))
+    ssl_cert_abs = resolve_ssl_file(os.getenv("SSL_CERT_FILE"))
+    use_ssl = ssl_key_abs is not None and ssl_cert_abs is not None
 
-    # Combine with Base Dir to get an Absolute Path
-    # This is safer than simple relative strings because it works
-    # no matter where you run the command from.
-    ssl_key_abs = BASE_DIR.parent / key_rel_path
-    ssl_cert_abs = BASE_DIR.parent / cert_rel_path
+    run_kwargs = {
+        "app": "main:app",
+        "host": "0.0.0.0",
+        "port": server_port(),
+        "proxy_headers": True,
+        "forwarded_allow_ips": "*",
+        "workers": 1,
+    }
+    if use_ssl:
+        print(f"Loading SSL key from: {ssl_key_abs}")
+        run_kwargs["ssl_keyfile"] = str(ssl_key_abs)
+        run_kwargs["ssl_certfile"] = str(ssl_cert_abs)
 
-    print(f"🔒 Loading SSL Key from: {ssl_key_abs}")
-
-    uvicorn.run(
-        "main:app",
-        host="0.0.0.0",
-        port=8000,
-        ssl_keyfile=str(ssl_key_abs),   # Convert Path object to string
-        ssl_certfile=str(ssl_cert_abs)
-    )
+    uvicorn.run(**run_kwargs)

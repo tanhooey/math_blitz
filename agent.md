@@ -32,7 +32,7 @@ MathBlitz is a browser-based multiplayer math game. Players create or join a lob
 
 ### Local HTTPS (required)
 
-Local development uses HTTPS with self-signed certificates. There is no plain HTTP backend mode.
+Local development uses HTTPS with self-signed certificates. There is no plain HTTP backend mode for local development.
 
 1. Generate a local key and certificate (example):
 
@@ -71,13 +71,41 @@ The Vite app runs on `http://localhost:5173` and calls the HTTPS API with `crede
 
 `certs/` and `.env` are gitignored. Do not commit private keys.
 
+### Production deployment (Render)
+
+Production runs as one Render Free Web Service with the Docker runtime. Render terminates public HTTPS and WebSocket TLS, then forwards plain HTTP/WS to the container. The container serves both the FastAPI API/WebSocket backend and the built React SPA from that single origin.
+
+- Blueprint: `render.yaml` (`runtime: docker`, `plan: free`, `healthCheckPath: /api/health`, `autoDeploy: true`)
+- Image: multi-stage `Dockerfile`. Node 24 builds `math_blitz/`; `python:3.13-slim` installs `requirements-unix.txt`, copies `backend/` and the frontend `dist/` to `/app/static`, and starts `python main.py`
+- Process: bind `0.0.0.0` on `PORT` (Render provides this; local default is `8000`) with one Uvicorn worker because sessions, lobbies, and match state are in memory
+- TLS: when `SSL_KEY_FILE` and `SSL_CERT_FILE` are both set and the files exist, Uvicorn serves HTTPS for local development. When those files are absent, Uvicorn serves HTTP and trusts proxy headers (`X-Forwarded-Proto`, `X-Forwarded-For`) from Render
+- CORS: `CORS_ORIGINS` is a comma-separated allow-list and defaults to `http://localhost:5173` for the Vite dev server. Same-origin production traffic does not need extra CORS origins
+- Static files: FastAPI serves the SPA when a built frontend exists at `STATIC_DIR`, `../math_blitz/dist`, or `/app/static`. `/`, `/:gameId`, and `/:gameId/play` fall back to `index.html`. `/api/*` and `/ws/*` stay on the backend
+- Health: `GET /api/health` returns `{ "status": "ok", "data": { "healthy": true }, "error": null }` and does not create a session
+- Keep-alive: lobby sockets exchange application-level `ping` / `pong` events so idle proxies do not drop an open lobby
+
+Frontend production builds call the same origin by default. Override with `VITE_API_BASE` and `VITE_WS_BASE` when the API is hosted elsewhere. Vite development still defaults to `https://localhost:8000` and `wss://localhost:8000`.
+
+Session cookies stay HTTP-only. On HTTPS, including Render after forwarded-proto handling, they use `Secure` and `SameSite=None` so local Vite (`http://localhost:5173`) can still call `https://localhost:8000`. On plain HTTP they use `SameSite=Lax` without `Secure`.
+
+Useful environment variables:
+
+| Variable | Where | Purpose |
+| --- | --- | --- |
+| `PORT` | backend | Listen port. Defaults to `8000`. |
+| `CORS_ORIGINS` | backend | Comma-separated CORS allow-list. Defaults to `http://localhost:5173`. |
+| `STATIC_DIR` | backend | Built SPA directory. Docker sets `/app/static`. |
+| `SSL_KEY_FILE` / `SSL_CERT_FILE` | backend | Local HTTPS certificate paths. Omit them behind Render. |
+| `VITE_API_BASE` | frontend build | REST origin. Dev default `https://localhost:8000`; production default same-origin. |
+| `VITE_WS_BASE` | frontend build | WebSocket origin. Dev default `wss://localhost:8000`; production default `ws(s)://<current host>`. |
+
 ### Frontend architecture
 
 The UI is a small React app under `math_blitz/`. Routing stays `/`, `/:gameId`, and `/:gameId/play`. Session, REST, and WebSocket traffic still go through the existing integration layer:
 
-- `src/util_functions/api.ts` — REST helper for `https://localhost:8000` with `credentials: "include"`
-- `src/util_functions/lobby_protocol.ts` — shared types, event guards, and display formatters
-- `src/util_functions/use_lobby_socket.ts` — lobby snapshot load plus `wss://localhost:8000` reconnect loop
+- `src/util_functions/api.ts` — REST helper with `credentials: "include"`. Dev default `https://localhost:8000`; production default same-origin unless `VITE_API_BASE` is set
+- `src/util_functions/lobby_protocol.ts` — shared types, event guards, display formatters, and WebSocket base URL resolution
+- `src/util_functions/use_lobby_socket.ts` — lobby snapshot load, reconnect loop, and periodic `ping` keep-alive. Dev default `wss://localhost:8000`; production default same-origin unless `VITE_WS_BASE` is set
 - `src/util_functions/prelobby_load.ts` — route loader that calls `GET /api/start_session`
 
 Pages:
@@ -105,7 +133,7 @@ Visual rules: dark zinc surfaces, restrained borders, no emoji, no icon librarie
 - Before opening a pull request:
   - `npm run build` and `npm run lint` in `math_blitz/`
   - Backend endpoint checks for the routes you changed
-- Do not add a plain HTTP development server for the API.
+- Do not add a plain HTTP development server for the local API. Production may listen on HTTP only behind Render's TLS-terminating proxy.
 
 ### API conventions
 
@@ -137,6 +165,7 @@ HTTP status codes:
 
 Current REST routes:
 
+- `GET /api/health` — lightweight readiness check. Returns `{ "status": "ok", "data": { "healthy": true }, "error": null }` and does not mint a session.
 - `GET /api/start_session` — idempotent. Reuse a valid `session_id` cookie when it maps to an existing session. Mint a new session and cookie only when no valid session exists.
 - `POST /api/create_game` — body `{ "player_name": "...", "win_mode": "target_score" | "timer", "target_score": 15 | 30, "time_limit_seconds": 60 | 120, "difficulty": "easy" | "medium" | "hard" }`. Omitted settings default to `win_mode=target_score`, `target_score=15`, `time_limit_seconds=60`, and `difficulty=medium`. Invalid values return HTTP `400`. Success data: `{ "game_id": "<lobby_code>" }`.
 - `POST /api/join_game` — body `{ "player_name": "...", "game_id": "..." }`. Success data: `{ "game_id": "<lobby_code>" }`.
@@ -147,7 +176,7 @@ The frontend must parse this envelope and show the `error` string when a request
 
 ### WebSocket conventions
 
-Lobby clients connect to `wss://localhost:8000/ws/{game_id}` with the `session_id` cookie. The server accepts the socket, then rejects unknown sessions, missing lobbies, and sessions that do not belong to `game_id` with a typed error event and a close.
+Lobby clients connect to `/ws/{game_id}` with the `session_id` cookie. Local development uses `wss://localhost:8000/ws/{game_id}`; production uses the page's `ws`/`wss` origin. The server accepts the socket, then rejects unknown sessions, missing lobbies, and sessions that do not belong to `game_id` with a typed error event and a close.
 
 Messages use `{ "type": "...", "payload": { ... } }`.
 
@@ -161,6 +190,7 @@ Client events:
 - `submit_answer` — payload `{ "question_id": "...", "answer": 12 }`
 - `play_again` — host only, after `FINISHED`. Optional payload may override settings for the next match.
 - `return_to_lobby` — host only, after `FINISHED`; resets the lobby to `WAITING` and keeps the current settings
+- `ping` — keep-alive. The server replies with `pong` and does not change lobby state
 
 Server events:
 
@@ -174,6 +204,7 @@ Server events:
 - `round_won` — first correct answer for the active `question_id`; includes updated scores
 - `match_finished` — ranked leaderboard, stats, and `finish_reason` (`target_score` or `time_up`)
 - `returned_to_lobby` — lobby reset to `WAITING`
+- `pong` — keep-alive reply to `ping`
 - `error` — payload `{ "message": "..." }`
 
 A brief disconnect starts a short reconnect grace period. Reloading with a valid `session_id` restores the same player, name, and host status. An intentional leave or an expired disconnect removes the player and promotes a new host when needed.

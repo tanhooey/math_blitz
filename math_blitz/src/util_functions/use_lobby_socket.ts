@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react"
 import { apiRequest } from "./api.ts"
 import {
     isLobbyEvent,
+    LOBBY_PING_INTERVAL_MS,
     lobbySocketUrl,
     type LobbyEvent,
     type LobbyPlayer,
@@ -56,8 +57,16 @@ export function useLobbySocket(
 
         let cancelled = false
         let retryTimer: number | undefined
+        let pingTimer: number | undefined
         let retryAttempt = 0
         leavingRef.current = false
+
+        const stopPing = () => {
+            if (pingTimer !== undefined) {
+                window.clearInterval(pingTimer)
+                pingTimer = undefined
+            }
+        }
 
         const applySnapshot = (snapshot: LobbyState) => {
             setLobby(snapshot)
@@ -66,6 +75,10 @@ export function useLobbySocket(
 
         const handleEvent = (raw: unknown) => {
             if (!isLobbyEvent(raw)) {
+                return
+            }
+
+            if (raw.type === "pong") {
                 return
             }
 
@@ -279,6 +292,12 @@ export function useLobbySocket(
                 }
                 retryAttempt = 0
                 setStatus("connected")
+                stopPing()
+                pingTimer = window.setInterval(() => {
+                    if (socket.readyState === WebSocket.OPEN) {
+                        socket.send(JSON.stringify({ type: "ping", payload: {} }))
+                    }
+                }, LOBBY_PING_INTERVAL_MS)
             }
 
             socket.onmessage = (event) => {
@@ -296,6 +315,7 @@ export function useLobbySocket(
             }
 
             socket.onclose = () => {
+                stopPing()
                 if (cancelled || leavingRef.current) {
                     return
                 }
@@ -330,6 +350,7 @@ export function useLobbySocket(
 
         return () => {
             cancelled = true
+            stopPing()
             if (retryTimer !== undefined) {
                 window.clearTimeout(retryTimer)
             }

@@ -78,12 +78,35 @@ export type LobbyEvent =
     | { type: "round_won"; payload: { question_id: string; round: number; winner_player_id: string; winner_name: string | null; scores: ScoreEntry[] } }
     | { type: "match_finished"; payload: { scores: ScoreEntry[]; leaderboard: LeaderboardEntry[]; win_mode: WinMode; target_score: number; time_limit_seconds: number; difficulty: string; finish_reason: FinishReason | null; last_winner_player_id: string | null; status: MatchStatus } }
     | { type: "returned_to_lobby"; payload: { game_id: string; status: MatchStatus } }
+    | { type: "pong"; payload: Record<string, never> }
     | { type: "error"; payload: { message: string } }
 
-export const WS_BASE = "wss://localhost:8000"
+export const LOBBY_PING_INTERVAL_MS = 25000
+
+function configuredBase(value: string | undefined): string | null {
+    if (typeof value !== "string") {
+        return null
+    }
+    const trimmed = value.trim()
+    return trimmed ? trimmed.replace(/\/$/, "") : null
+}
+
+export function resolveWsBase(): string {
+    const configured = configuredBase(import.meta.env.VITE_WS_BASE)
+    if (configured !== null) {
+        return configured
+    }
+    if (import.meta.env.DEV) {
+        return "wss://localhost:8000"
+    }
+    const protocol = window.location.protocol === "https:" ? "wss" : "ws"
+    return `${protocol}://${window.location.host}`
+}
+
+export const WS_BASE = resolveWsBase()
 
 export function lobbySocketUrl(gameId: string): string {
-    return `${WS_BASE}/ws/${encodeURIComponent(gameId)}`
+    return `${resolveWsBase()}/ws/${encodeURIComponent(gameId)}`
 }
 
 export function isLobbyEvent(value: unknown): value is LobbyEvent {
