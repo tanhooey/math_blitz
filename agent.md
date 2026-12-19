@@ -25,7 +25,7 @@ MathBlitz is a browser-based multiplayer math game. Players create or join a lob
 
 | Layer | Stack |
 | --- | --- |
-| Frontend | React 19, TypeScript, Vite, React Router, Tailwind CSS |
+| Frontend | React 19, TypeScript, Vite, React Router, Tailwind CSS 4 |
 | Backend | FastAPI, Uvicorn, Pydantic, python-dotenv |
 | Realtime | FastAPI WebSockets (`/ws`) |
 | Session | HTTP-only `session_id` cookie |
@@ -71,10 +71,36 @@ The Vite app runs on `http://localhost:5173` and calls the HTTPS API with `crede
 
 `certs/` and `.env` are gitignored. Do not commit private keys.
 
+### Frontend architecture
+
+The UI is a small React app under `math_blitz/`. Routing stays `/`, `/:gameId`, and `/:gameId/play`. Session, REST, and WebSocket traffic still go through the existing integration layer:
+
+- `src/util_functions/api.ts` — REST helper for `https://localhost:8000` with `credentials: "include"`
+- `src/util_functions/lobby_protocol.ts` — shared types, event guards, and display formatters
+- `src/util_functions/use_lobby_socket.ts` — lobby snapshot load plus `wss://localhost:8000` reconnect loop
+- `src/util_functions/prelobby_load.ts` — route loader that calls `GET /api/start_session`
+
+Pages:
+
+- `src/pages/HomePage.tsx` — create or join a lobby
+- `src/pages/LobbyPage.tsx` — waiting room, host settings, inline rename, start match
+- `src/pages/PlayPage.tsx` — countdown, live question, timer, scores, and post-game results
+
+Shared components:
+
+- `PageShell` / `AppHeader` / `ConnectionIndicator` — page frame and a muted connection label only when the socket is not connected
+- `Button`, `TextField`, `Notice` — primary, secondary, and destructive actions plus form and status text
+- `MatchSettingsPicker` — win mode, target score or timer, and difficulty; used by lobby creation and host lobby controls
+- `PlayerRoster` — player list with inline rename for the current player
+- `Scoreboard`, `TimerDisplay`, `QuestionCard`, `AnswerFeedback` — live match UI
+- `Leaderboard` — ranked post-game table with horizontal scroll on narrow screens
+
+Visual rules: dark zinc surfaces, restrained borders, no emoji, no icon libraries, and a static tabular-nums timer.
+
 ## Contributing guidelines
 
 - Keep changes scoped to the current roadmap phase unless a later phase is explicitly requested.
-- Match existing project structure: backend code lives in `backend/`, frontend code lives in `math_blitz/`.
+- Match existing project structure: backend code lives in `backend/`, frontend code lives in `math_blitz/`. Keep pages in `src/pages/`, shared UI in `src/components/`, and API/WebSocket helpers in `src/util_functions/`.
 - Prefer small, reviewable commits with messages that describe the behavior change.
 - Before opening a pull request:
   - `npm run build` and `npm run lint` in `math_blitz/`

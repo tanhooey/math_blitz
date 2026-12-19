@@ -98,6 +98,17 @@ export function isActiveMatch(status: MatchStatus | undefined): boolean {
     return status === "COUNTDOWN" || status === "IN_PROGRESS" || status === "FINISHED"
 }
 
+export function asDifficulty(value: string): Difficulty {
+    if (value === "easy" || value === "hard") {
+        return value
+    }
+    return "medium"
+}
+
+export function asWinMode(value: string): WinMode {
+    return value === "timer" ? "timer" : "target_score"
+}
+
 export function formatAccuracy(accuracy: number | null): string {
     if (accuracy === null) {
         return "—"
