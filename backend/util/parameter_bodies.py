@@ -1,5 +1,5 @@
 from pydantic import BaseModel
-from typing import Generic, TypeVar, Optional
+from typing import Generic, TypeVar, Optional, List
 
 class CreateGame(BaseModel):
     player_name: str
@@ -7,6 +7,18 @@ class CreateGame(BaseModel):
 
 class GameIdData(BaseModel):
     game_id: str
+
+class LobbyPlayer(BaseModel):
+    player_id: str
+    name: Optional[str] = None
+    is_host: bool
+    connected: bool
+
+class LobbyStateData(BaseModel):
+    game_id: str
+    host_player_id: Optional[str] = None
+    you: LobbyPlayer
+    players: List[LobbyPlayer]
 
 DataT = TypeVar('DataT')
 

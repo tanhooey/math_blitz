@@ -1,16 +1,19 @@
-import uvicorn
+import asyncio
 import os
-from typing import Annotated
+import time
+from contextlib import asynccontextmanager
+from typing import Annotated, Dict
 from fastapi import FastAPI, WebSocket, Response, Cookie, HTTPException, WebSocketDisconnect, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from util import Lobby, Session
 from util import get_random_string
-from util import CreateGame, GameIdData, ResponseEnvelope, ConnectionManager
-from typing import Dict
+from util import CreateGame, GameIdData, LobbyStateData, LobbyPlayer, ResponseEnvelope, ConnectionManager
+from util import lobby_event
 from fastapi.middleware.cors import CORSMiddleware
 from pathlib import Path
 from dotenv import load_dotenv
+import uvicorn
 
 # Get the base directory of your project
 BASE_DIR = Path(__file__).resolve().parent
@@ -23,7 +26,20 @@ origins = [
     "http://localhost:5173",
 ]
 
-app = FastAPI()
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    sweeper = asyncio.create_task(presence_sweeper())
+    try:
+        yield
+    finally:
+        sweeper.cancel()
+        try:
+            await sweeper
+        except asyncio.CancelledError:
+            pass
+
+
+app = FastAPI(lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -37,6 +53,19 @@ cm = ConnectionManager()
 
 lobbies: Dict[str, Lobby] = {}
 sessions: Dict[str, Session] = {}
+disconnect_deadlines: Dict[str, float] = {}
+disconnect_lobbies: Dict[str, str] = {}
+
+WS_CLOSE_UNAUTHORIZED = 4401
+WS_CLOSE_FORBIDDEN = 4403
+WS_CLOSE_NOT_FOUND = 4404
+
+
+def reconnect_grace_seconds() -> float:
+    try:
+        return float(os.getenv("LOBBY_RECONNECT_GRACE_SECONDS", "8"))
+    except ValueError:
+        return 8.0
 
 
 def error_body(error: str) -> dict:
@@ -79,6 +108,126 @@ def require_game_id(game_id: str | None) -> str:
     return game_id.strip()
 
 
+def player_payload(session: Session, lobby: Lobby) -> dict:
+    return {
+        "player_id": session.player_id,
+        "name": session.name,
+        "is_host": session.session_id == lobby.host_session_id,
+        "connected": session.session_id in lobby.connected,
+    }
+
+
+def lobby_state_payload(lobby: Lobby, viewer: Session) -> dict:
+    host_player_id = None
+    if lobby.host_session_id and lobby.host_session_id in sessions:
+        host_player_id = sessions[lobby.host_session_id].player_id
+    return {
+        "game_id": lobby.id,
+        "host_player_id": host_player_id,
+        "you": player_payload(viewer, lobby),
+        "players": lobby.snapshot_players(sessions),
+    }
+
+
+def require_lobby_membership(session: Session, game_id: str) -> Lobby:
+    if game_id not in lobbies:
+        raise HTTPException(status_code=404, detail="Lobby does not exist.")
+    lobby = lobbies[game_id]
+    if session.lobby_id != game_id or not lobby.is_member(session.session_id):
+        raise HTTPException(status_code=404, detail="You are not in this lobby.")
+    return lobby
+
+
+def cancel_reconnect_task(session_id: str) -> None:
+    disconnect_deadlines.pop(session_id, None)
+    disconnect_lobbies.pop(session_id, None)
+
+
+async def broadcast_lobby(lobby: Lobby, message: dict, exclude: str | None = None) -> None:
+    await cm.broadcast(list(lobby.players), message, exclude=exclude)
+
+
+async def send_lobby_state(session_id: str, lobby: Lobby) -> None:
+    session = sessions.get(session_id)
+    if session is None:
+        return
+    await cm.send_json(session_id, lobby_event("lobby_state", lobby_state_payload(lobby, session)))
+
+
+async def remove_player_from_lobby(session_id: str, *, notify_self: bool = False) -> None:
+    session = sessions.get(session_id)
+    if session is None or not session.lobby_id:
+        return
+
+    game_id = session.lobby_id
+    lobby = lobbies.get(game_id)
+    cancel_reconnect_task(session_id)
+
+    if lobby is None or not lobby.is_member(session_id):
+        session.set_lobby(None)
+        return
+
+    leaving_player = player_payload(session, lobby)
+    was_host = lobby.host_session_id == session_id
+    lobby.remove_player(session_id)
+    session.set_lobby(None)
+
+    if notify_self:
+        await cm.send_json(session_id, lobby_event("left_lobby", {"game_id": game_id}))
+
+    if not lobby.players:
+        lobbies.pop(game_id, None)
+        return
+
+    await broadcast_lobby(
+        lobby,
+        lobby_event("player_left", {
+            "player_id": leaving_player["player_id"],
+            "name": leaving_player["name"],
+            "host_player_id": sessions[lobby.host_session_id].player_id if lobby.host_session_id in sessions else None,
+        }),
+    )
+    if was_host and lobby.host_session_id in sessions:
+        new_host = sessions[lobby.host_session_id]
+        await broadcast_lobby(
+            lobby,
+            lobby_event("host_changed", {
+                "host_player_id": new_host.player_id,
+                "name": new_host.name,
+            }),
+        )
+
+
+def schedule_reconnect_grace(session_id: str, game_id: str) -> None:
+    disconnect_lobbies[session_id] = game_id
+    disconnect_deadlines[session_id] = time.monotonic() + reconnect_grace_seconds()
+
+
+async def presence_sweeper() -> None:
+    while True:
+        await asyncio.sleep(0.1)
+        now = time.monotonic()
+        expired = [
+            session_id
+            for session_id, deadline in list(disconnect_deadlines.items())
+            if now >= deadline
+        ]
+        for session_id in expired:
+            game_id = disconnect_lobbies.get(session_id)
+            cancel_reconnect_task(session_id)
+            if cm.is_connected(session_id):
+                continue
+            session = sessions.get(session_id)
+            if session is None or (game_id and session.lobby_id != game_id):
+                continue
+            await remove_player_from_lobby(session_id)
+
+
+async def leave_current_lobby_if_needed(session: Session, next_game_id: str | None = None) -> None:
+    if session.lobby_id and session.lobby_id != next_game_id:
+        await remove_player_from_lobby(session.session_id)
+
+
 @app.get("/api/start_session")
 def start_session(response: Response, session_id: Annotated[str | None, Cookie()] = None) -> ResponseEnvelope[None]:
     # Reuse a valid existing session so name/lobby state is preserved.
@@ -102,9 +251,11 @@ def start_session(response: Response, session_id: Annotated[str | None, Cookie()
 
 
 @app.post("/api/create_game", status_code=201)
-def create_game(game: CreateGame, session_id: Annotated[str | None, Cookie()] = None) -> ResponseEnvelope[GameIdData]:
+async def create_game(game: CreateGame, session_id: Annotated[str | None, Cookie()] = None) -> ResponseEnvelope[GameIdData]:
     current_session = require_session(session_id)
     host_name = require_player_name(game.player_name)
+
+    await leave_current_lobby_if_needed(current_session)
 
     # Generate unique id for lobby
     uuid = get_random_string()
@@ -127,7 +278,7 @@ def create_game(game: CreateGame, session_id: Annotated[str | None, Cookie()] = 
 
 
 @app.post("/api/join_game")
-def join_game(game: CreateGame, session_id: Annotated[str | None, Cookie()] = None) -> ResponseEnvelope[GameIdData]:
+async def join_game(game: CreateGame, session_id: Annotated[str | None, Cookie()] = None) -> ResponseEnvelope[GameIdData]:
     current_session = require_session(session_id)
     name = require_player_name(game.player_name)
     game_id = require_game_id(game.game_id)
@@ -135,9 +286,29 @@ def join_game(game: CreateGame, session_id: Annotated[str | None, Cookie()] = No
     if game_id not in lobbies:
         raise HTTPException(status_code=404, detail="Lobby does not exist.")
 
-    lobbies[game_id].add_player(session_id)
+    lobby = lobbies[game_id]
+    await leave_current_lobby_if_needed(current_session, next_game_id=game_id)
+
+    is_new_player = lobby.add_player(session_id)
+    previous_name = current_session.name
     current_session.set_lobby(game_id)
     current_session.set_name(name)
+
+    if is_new_player:
+        await broadcast_lobby(
+            lobby,
+            lobby_event("player_joined", {"player": player_payload(current_session, lobby)}),
+            exclude=session_id,
+        )
+    elif previous_name != name:
+        await broadcast_lobby(
+            lobby,
+            lobby_event("player_name_updated", {
+                "player_id": current_session.player_id,
+                "name": name,
+            }),
+            exclude=session_id,
+        )
 
     return ResponseEnvelope(
         status="success",
@@ -146,33 +317,141 @@ def join_game(game: CreateGame, session_id: Annotated[str | None, Cookie()] = No
     )
 
 
-@app.websocket("/ws")
-async def websocket_endpoint(websocket: WebSocket, session_id: Annotated[str | None, Cookie()] = None):
-    if not session_id:
-        raise HTTPException(
-            status_code=403, detail="Session does not exist or not found.")
-    await cm.connect(session_id, websocket)
+@app.get("/api/lobby/{game_id}")
+def get_lobby(game_id: str, session_id: Annotated[str | None, Cookie()] = None) -> ResponseEnvelope[LobbyStateData]:
+    current_session = require_session(session_id)
+    normalized_id = require_game_id(game_id)
+    lobby = require_lobby_membership(current_session, normalized_id)
+    snapshot = lobby_state_payload(lobby, current_session)
+    return ResponseEnvelope(
+        status="success",
+        data=LobbyStateData(
+            game_id=snapshot["game_id"],
+            host_player_id=snapshot["host_player_id"],
+            you=LobbyPlayer(**snapshot["you"]),
+            players=[LobbyPlayer(**player) for player in snapshot["players"]],
+        ),
+        error=None,
+    )
+
+
+@app.post("/api/leave_game")
+async def leave_game(session_id: Annotated[str | None, Cookie()] = None) -> ResponseEnvelope[None]:
+    current_session = require_session(session_id)
+    if not current_session.lobby_id:
+        raise HTTPException(status_code=404, detail="You are not in a lobby.")
+    await remove_player_from_lobby(current_session.session_id, notify_self=True)
+    return ResponseEnvelope(status="success", data=None, error=None)
+
+
+async def reject_websocket(websocket: WebSocket, message: str, close_code: int) -> None:
+    await websocket.accept()
+    await websocket.send_json(lobby_event("error", {"message": message}))
+    await websocket.close(code=close_code)
+
+
+@app.websocket("/ws/{game_id}")
+async def websocket_endpoint(
+    websocket: WebSocket,
+    game_id: str,
+    session_id: Annotated[str | None, Cookie()] = None,
+):
+    if not session_id or session_id not in sessions:
+        await reject_websocket(websocket, "Session does not exist.", WS_CLOSE_UNAUTHORIZED)
+        return
+
+    if game_id not in lobbies:
+        await reject_websocket(websocket, "Lobby does not exist.", WS_CLOSE_NOT_FOUND)
+        return
+
+    current_session = sessions[session_id]
+    lobby = lobbies[game_id]
+    if current_session.lobby_id != game_id or not lobby.is_member(session_id):
+        await reject_websocket(websocket, "Session does not belong to this lobby.", WS_CLOSE_FORBIDDEN)
+        return
+
+    await websocket.accept()
+    cancel_reconnect_task(session_id)
+    cm.register(session_id, websocket)
+    lobby.mark_connected(session_id)
+
+    await websocket.send_json(lobby_event("lobby_state", lobby_state_payload(lobby, current_session)))
+    # Each remaining member gets a snapshot tailored to them so `you` stays correct.
+    for member_id in list(lobby.players):
+        if member_id == session_id:
+            continue
+        await send_lobby_state(member_id, lobby)
+
     try:
         while True:
-            data = await websocket.receive_text()
-            # Find which lobby this session is in
-            if session_id not in sessions:
-                # Shouldn't happen because we validated above, but guard anyway
-                raise HTTPException(status_code=403, detail="Session missing")
-
-            current_session = sessions[session_id]
-            game_id = getattr(current_session, 'lobby_id', None)
-            if not game_id or game_id not in lobbies:
-                # No lobby associated with this session
-                await websocket.send_text("You are not in a game/lobby")
+            try:
+                message = await websocket.receive_json()
+            except WebSocketDisconnect:
+                raise
+            except Exception:
+                await websocket.send_json(lobby_event("error", {"message": "Invalid message."}))
                 continue
 
-            current_game = lobbies[game_id]
-            # Broadcast to all sessions in the lobby
-            for session in current_game.players:
-                await cm.send_to_session(session, data)
+            if not isinstance(message, dict) or "type" not in message:
+                await websocket.send_json(lobby_event("error", {"message": "Invalid message."}))
+                continue
+
+            event_type = message.get("type")
+            payload = message.get("payload") if isinstance(message.get("payload"), dict) else {}
+
+            # Session or lobby may have changed while the socket was open.
+            if session_id not in sessions or game_id not in lobbies:
+                await websocket.send_json(lobby_event("error", {"message": "Lobby is no longer available."}))
+                await websocket.close(code=WS_CLOSE_NOT_FOUND)
+                return
+
+            current_session = sessions[session_id]
+            lobby = lobbies[game_id]
+            if current_session.lobby_id != game_id or not lobby.is_member(session_id):
+                await websocket.send_json(lobby_event("error", {"message": "Session does not belong to this lobby."}))
+                await websocket.close(code=WS_CLOSE_FORBIDDEN)
+                return
+
+            if event_type == "sync":
+                await websocket.send_json(lobby_event("lobby_state", lobby_state_payload(lobby, current_session)))
+            elif event_type == "update_name":
+                new_name = payload.get("player_name")
+                if not isinstance(new_name, str) or not new_name.strip():
+                    await websocket.send_json(lobby_event("error", {"message": "player_name is required."}))
+                    continue
+                new_name = new_name.strip()
+                current_session.set_name(new_name)
+                await broadcast_lobby(
+                    lobby,
+                    lobby_event("player_name_updated", {
+                        "player_id": current_session.player_id,
+                        "name": new_name,
+                    }),
+                )
+            elif event_type == "leave_lobby":
+                await remove_player_from_lobby(session_id, notify_self=True)
+                await websocket.close()
+                return
+            else:
+                await websocket.send_json(lobby_event("error", {"message": "Unknown event type."}))
     except WebSocketDisconnect:
+        pass
+    finally:
         cm.disconnect(session_id, websocket)
+        current_lobby = lobbies.get(game_id)
+        current_session = sessions.get(session_id)
+        if (
+            current_lobby is not None
+            and current_session is not None
+            and current_session.lobby_id == game_id
+            and current_lobby.is_member(session_id)
+            and not cm.is_connected(session_id)
+        ):
+            current_lobby.mark_disconnected(session_id)
+            for member_id in list(current_lobby.players):
+                await send_lobby_state(member_id, current_lobby)
+            schedule_reconnect_grace(session_id, game_id)
+
 
 if __name__ == "__main__":
     # Get the relative path from .env (e.g., "certs/localhost-key.pem")
