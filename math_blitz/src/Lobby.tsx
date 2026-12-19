@@ -4,7 +4,7 @@ import { Link, useNavigate, useParams } from "react-router"
 import Button from "./components/Button"
 import TextInput from "./components/TextInput"
 import { apiRequest } from "./util_functions/api.ts"
-import { isActiveMatch } from "./util_functions/lobby_protocol.ts"
+import { formatWinCondition, isActiveMatch, type Difficulty, type WinMode } from "./util_functions/lobby_protocol.ts"
 import { useLobbySocket } from "./util_functions/use_lobby_socket.ts"
 
 export default function Lobby() {
@@ -12,8 +12,6 @@ export default function Lobby() {
     const navigate = useNavigate()
     const [copyLabel, setCopyLabel] = useState("Copy code")
     const [nameError, setNameError] = useState<string | null>(null)
-    const [roundCount, setRoundCount] = useState(10)
-    const [difficulty, setDifficulty] = useState("medium")
 
     const {
         lobby,
@@ -25,6 +23,10 @@ export default function Lobby() {
 
     const you = lobby?.you ?? null
     const isHost = Boolean(you?.is_host)
+    const winMode = (lobby?.win_mode ?? "target_score") as WinMode
+    const targetScore = lobby?.target_score ?? 15
+    const timeLimitSeconds = lobby?.time_limit_seconds ?? 60
+    const difficulty = (lobby?.difficulty ?? "medium") as Difficulty
 
     const statusLabel = useMemo(() => {
         switch (status) {
@@ -76,11 +78,20 @@ export default function Lobby() {
         event.currentTarget.reset()
     }
 
+    const updateSettings = (payload: Record<string, unknown>) => {
+        sendEvent("update_settings", payload)
+    }
+
     const handleStartMatch = () => {
         if (!lobby || lobby.players.length < 1) {
             return
         }
-        sendEvent("start_match", { round_count: roundCount, difficulty })
+        sendEvent("start_match", {
+            win_mode: lobby.win_mode,
+            target_score: lobby.target_score,
+            time_limit_seconds: lobby.time_limit_seconds,
+            difficulty: lobby.difficulty,
+        })
     }
 
     const handleLeave = async () => {
@@ -133,26 +144,60 @@ export default function Lobby() {
                 <p>Loading lobby…</p>
             )}
 
+            {lobby && (
+                <p>
+                    {formatWinCondition(lobby)}
+                    {" · "}
+                    Difficulty: {lobby.difficulty}
+                </p>
+            )}
+
             {isHost ? (
                 <div>
-                    <h2>Start match</h2>
-                    <label className="m-2" htmlFor="round_count">Rounds</label>
+                    <h2>Match settings</h2>
+                    <label className="m-2" htmlFor="win_mode">Win mode</label>
                     <select
-                        id="round_count"
+                        id="win_mode"
                         className="p-1 border border-black"
-                        value={roundCount}
-                        onChange={(event) => setRoundCount(Number(event.target.value))}
+                        value={winMode}
+                        onChange={(event) => updateSettings({ win_mode: event.target.value })}
                     >
-                        <option value={3}>3</option>
-                        <option value={5}>5</option>
-                        <option value={10}>10</option>
+                        <option value="target_score">Target score</option>
+                        <option value="timer">Timer</option>
                     </select>
+                    {winMode === "target_score" ? (
+                        <>
+                            <label className="m-2" htmlFor="target_score">Target score</label>
+                            <select
+                                id="target_score"
+                                className="p-1 border border-black"
+                                value={targetScore}
+                                onChange={(event) => updateSettings({ target_score: Number(event.target.value) })}
+                            >
+                                <option value={15}>15 points</option>
+                                <option value={30}>30 points</option>
+                            </select>
+                        </>
+                    ) : (
+                        <>
+                            <label className="m-2" htmlFor="time_limit_seconds">Time limit</label>
+                            <select
+                                id="time_limit_seconds"
+                                className="p-1 border border-black"
+                                value={timeLimitSeconds}
+                                onChange={(event) => updateSettings({ time_limit_seconds: Number(event.target.value) })}
+                            >
+                                <option value={60}>60 seconds</option>
+                                <option value={120}>120 seconds</option>
+                            </select>
+                        </>
+                    )}
                     <label className="m-2" htmlFor="difficulty">Difficulty</label>
                     <select
                         id="difficulty"
                         className="p-1 border border-black"
                         value={difficulty}
-                        onChange={(event) => setDifficulty(event.target.value)}
+                        onChange={(event) => updateSettings({ difficulty: event.target.value })}
                     >
                         <option value="easy">Easy</option>
                         <option value="medium">Medium</option>

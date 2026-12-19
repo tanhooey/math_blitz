@@ -15,12 +15,25 @@ from util import (
     LobbyPlayer,
     QuestionData,
     ScoreEntry,
+    LeaderboardEntry,
     ResponseEnvelope,
     ConnectionManager,
 )
 from util import lobby_event
-from util.lobby import MATCH_COUNTDOWN, MATCH_FINISHED, MATCH_IN_PROGRESS, MATCH_WAITING
-from util.problem_generator import normalize_difficulty, normalize_round_count
+from util.lobby import (
+    FINISH_TARGET_SCORE,
+    FINISH_TIME_UP,
+    MATCH_COUNTDOWN,
+    MATCH_FINISHED,
+    MATCH_IN_PROGRESS,
+    MATCH_WAITING,
+)
+from util.problem_generator import (
+    normalize_difficulty,
+    normalize_target_score,
+    normalize_time_limit_seconds,
+    normalize_win_mode,
+)
 from fastapi.middleware.cors import CORSMiddleware
 from pathlib import Path
 from dotenv import load_dotenv
@@ -50,6 +63,7 @@ async def lifespan(_app: FastAPI):
             pass
         for lobby in list(lobbies.values()):
             lobby.cancel_countdown()
+            lobby.cancel_timer()
 
 
 app = FastAPI(lifespan=lifespan)
@@ -86,6 +100,21 @@ def match_countdown_seconds() -> float:
         return max(0.0, float(os.getenv("MATCH_COUNTDOWN_SECONDS", "3")))
     except ValueError:
         return 3.0
+
+
+def match_time_limit_seconds(configured: int) -> float:
+    """Return the live timer duration.
+
+    API validation still only accepts 60 or 120. Tests may set
+    ``MATCH_TIME_LIMIT_OVERRIDE_SECONDS`` to expire a timer quickly.
+    """
+    override = os.getenv("MATCH_TIME_LIMIT_OVERRIDE_SECONDS")
+    if override is not None and str(override).strip() != "":
+        try:
+            return max(0.05, float(override))
+        except ValueError:
+            pass
+    return float(configured)
 
 
 def error_body(error: str) -> dict:
@@ -128,6 +157,29 @@ def require_game_id(game_id: str | None) -> str:
     return game_id.strip()
 
 
+def parse_lobby_settings(
+    *,
+    win_mode=None,
+    target_score=None,
+    time_limit_seconds=None,
+    difficulty=None,
+    require_all: bool = False,
+) -> dict:
+    try:
+        parsed = {}
+        if require_all or win_mode is not None:
+            parsed["win_mode"] = normalize_win_mode(win_mode)
+        if require_all or target_score is not None:
+            parsed["target_score"] = normalize_target_score(target_score)
+        if require_all or time_limit_seconds is not None:
+            parsed["time_limit_seconds"] = normalize_time_limit_seconds(time_limit_seconds)
+        if require_all or difficulty is not None:
+            parsed["difficulty"] = normalize_difficulty(difficulty)
+        return parsed
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 def player_payload(session: Session, lobby: Lobby) -> dict:
     return {
         "player_id": session.player_id,
@@ -160,14 +212,34 @@ def lobby_state_model(snapshot: dict) -> LobbyStateData:
         you=LobbyPlayer(**snapshot["you"]),
         players=[LobbyPlayer(**player) for player in snapshot["players"]],
         status=snapshot["status"],
-        round_count=snapshot["round_count"],
+        win_mode=snapshot["win_mode"],
+        target_score=snapshot["target_score"],
+        time_limit_seconds=snapshot["time_limit_seconds"],
         difficulty=snapshot["difficulty"],
         current_round=snapshot["current_round"],
         countdown_seconds=snapshot["countdown_seconds"],
+        ends_at=snapshot["ends_at"],
+        remaining_seconds=snapshot["remaining_seconds"],
         question=QuestionData(**question) if question else None,
         scores=[ScoreEntry(**entry) for entry in snapshot["scores"]],
+        leaderboard=[LeaderboardEntry(**entry) for entry in snapshot["leaderboard"]],
         last_winner_player_id=snapshot["last_winner_player_id"],
+        finish_reason=snapshot["finish_reason"],
     )
+
+
+def finished_payload(lobby: Lobby) -> dict:
+    return {
+        "scores": lobby.scores_payload(sessions),
+        "leaderboard": lobby.leaderboard_payload(sessions),
+        "win_mode": lobby.win_mode,
+        "target_score": lobby.target_score,
+        "time_limit_seconds": lobby.time_limit_seconds,
+        "difficulty": lobby.difficulty,
+        "finish_reason": lobby.finish_reason,
+        "last_winner_player_id": lobby.last_winner_player_id,
+        "status": lobby.status,
+    }
 
 
 def require_lobby_membership(session: Session, game_id: str) -> Lobby:
@@ -195,6 +267,11 @@ async def send_lobby_state(session_id: str, lobby: Lobby) -> None:
     await cm.send_json(session_id, lobby_event("lobby_state", lobby_state_payload(lobby, session)))
 
 
+async def broadcast_lobby_state(lobby: Lobby) -> None:
+    for member_id in list(lobby.players):
+        await send_lobby_state(member_id, lobby)
+
+
 def parse_answer(value) -> Optional[int]:
     if isinstance(value, bool) or value is None:
         return None
@@ -214,6 +291,42 @@ def parse_answer(value) -> Optional[int]:
     return None
 
 
+def countdown_payload(lobby: Lobby) -> dict:
+    return {
+        "seconds": lobby.countdown_seconds,
+        "win_mode": lobby.win_mode,
+        "target_score": lobby.target_score,
+        "time_limit_seconds": lobby.time_limit_seconds,
+        "difficulty": lobby.difficulty,
+        "status": lobby.status,
+        "scores": lobby.scores_payload(sessions),
+    }
+
+
+async def run_match_timer(game_id: str, match_id: str, duration_seconds: float) -> None:
+    try:
+        await asyncio.sleep(duration_seconds)
+    except asyncio.CancelledError:
+        return
+
+    lobby = lobbies.get(game_id)
+    if lobby is None:
+        return
+
+    finished = None
+    async with lobby.lock:
+        if lobby.match_id != match_id or lobby.status != MATCH_IN_PROGRESS:
+            return
+        if lobby.win_mode != "timer":
+            return
+        lobby.finish_match(FINISH_TIME_UP)
+        finished = finished_payload(lobby)
+
+    if finished is not None:
+        await broadcast_lobby(lobby, lobby_event("match_finished", finished))
+        await broadcast_lobby_state(lobby)
+
+
 async def run_match_countdown(game_id: str, match_id: str) -> None:
     delay = match_countdown_seconds()
     try:
@@ -228,25 +341,50 @@ async def run_match_countdown(game_id: str, match_id: str) -> None:
     if lobby is None:
         return
 
+    timer_duration = None
     async with lobby.lock:
         if lobby.match_id != match_id or lobby.status != MATCH_COUNTDOWN:
             return
         question = lobby.start_next_question()
+        if lobby.win_mode == "timer":
+            timer_duration = match_time_limit_seconds(lobby.time_limit_seconds)
+            lobby.start_match_timer(timer_duration)
+            lobby.timer_task = asyncio.create_task(run_match_timer(lobby.id, match_id, timer_duration))
         payload = {
             **question.public_payload(),
             "scores": lobby.scores_payload(sessions),
             "status": lobby.status,
+            "win_mode": lobby.win_mode,
+            "target_score": lobby.target_score,
+            "time_limit_seconds": lobby.time_limit_seconds,
+            "ends_at": lobby.timer_ends_at,
+            "remaining_seconds": lobby.remaining_seconds(),
         }
 
     await broadcast_lobby(lobby, lobby_event("question", payload))
 
 
+def settings_from_payload(payload: dict) -> dict:
+    parsed = {}
+    try:
+        if "win_mode" in payload and payload.get("win_mode") is not None:
+            parsed["win_mode"] = normalize_win_mode(payload.get("win_mode"))
+        if "target_score" in payload and payload.get("target_score") is not None:
+            parsed["target_score"] = normalize_target_score(payload.get("target_score"))
+        if "time_limit_seconds" in payload and payload.get("time_limit_seconds") is not None:
+            parsed["time_limit_seconds"] = normalize_time_limit_seconds(payload.get("time_limit_seconds"))
+        if "difficulty" in payload and payload.get("difficulty") is not None:
+            parsed["difficulty"] = normalize_difficulty(payload.get("difficulty"))
+    except ValueError as exc:
+        raise ValueError(str(exc)) from exc
+    return parsed
+
+
 async def start_match_for_lobby(
     lobby: Lobby,
     session: Session,
+    payload: dict,
     *,
-    round_count=None,
-    difficulty=None,
     require_finished: bool = False,
 ) -> Optional[str]:
     if lobby.host_session_id != session.session_id:
@@ -260,12 +398,16 @@ async def start_match_for_lobby(
         return "At least one player is required to start a match."
 
     try:
-        normalized_rounds = None if round_count is None else normalize_round_count(round_count)
-        normalized_difficulty = None if difficulty is None else normalize_difficulty(difficulty)
+        settings = settings_from_payload(payload)
     except ValueError as exc:
         return str(exc)
 
-    lobby.begin_match(normalized_rounds, normalized_difficulty)
+    lobby.begin_match(
+        win_mode=settings.get("win_mode"),
+        target_score=settings.get("target_score"),
+        time_limit_seconds=settings.get("time_limit_seconds"),
+        difficulty=settings.get("difficulty"),
+    )
     delay = match_countdown_seconds()
     lobby.countdown_seconds = int(delay) if delay >= 1 else (1 if delay > 0 else 0)
     match_id = lobby.match_id
@@ -296,6 +438,7 @@ async def remove_player_from_lobby(session_id: str, *, notify_self: bool = False
 
     if not lobby.players:
         lobby.cancel_countdown()
+        lobby.cancel_timer()
         lobbies.pop(game_id, None)
         return
 
@@ -374,6 +517,13 @@ def start_session(response: Response, session_id: Annotated[str | None, Cookie()
 async def create_game(game: CreateGame, session_id: Annotated[str | None, Cookie()] = None) -> ResponseEnvelope[GameIdData]:
     current_session = require_session(session_id)
     host_name = require_player_name(game.player_name)
+    settings = parse_lobby_settings(
+        win_mode=game.win_mode,
+        target_score=game.target_score,
+        time_limit_seconds=game.time_limit_seconds,
+        difficulty=game.difficulty,
+        require_all=True,
+    )
 
     await leave_current_lobby_if_needed(current_session)
 
@@ -383,7 +533,13 @@ async def create_game(game: CreateGame, session_id: Annotated[str | None, Cookie
         uuid = get_random_string()
 
     # Create player and add host
-    new_lobby = Lobby(uuid)
+    new_lobby = Lobby(
+        uuid,
+        win_mode=settings["win_mode"],
+        target_score=settings["target_score"],
+        time_limit_seconds=settings["time_limit_seconds"],
+        difficulty=settings["difficulty"],
+    )
     new_lobby.add_player(session_id)
     lobbies[uuid] = new_lobby
 
@@ -482,8 +638,9 @@ async def handle_submit_answer(websocket: WebSocket, lobby: Lobby, session: Sess
     question_id = question_id.strip()
     winner_payload = None
     next_question_payload = None
-    finished_payload = None
+    finished = None
     feedback = None
+    scores_updated = None
     stale = False
 
     async with lobby.lock:
@@ -496,14 +653,24 @@ async def handle_submit_answer(websocket: WebSocket, lobby: Lobby, session: Sess
         ):
             stale = True
         elif parsed_answer != active.answer:
+            penalty = lobby.record_wrong_guess(session.session_id)
+            current_score = lobby.scores.get(session.session_id, 0)
             feedback = {
                 "question_id": question_id,
                 "correct": False,
-                "message": "Incorrect. Try again.",
+                "penalty": penalty,
+                "score": current_score,
+                "message": "Incorrect. -1 point." if penalty else "Incorrect. Try again.",
             }
+            if penalty:
+                scores_updated = {
+                    "scores": lobby.scores_payload(sessions),
+                    "player_id": session.player_id,
+                    "penalty": penalty,
+                }
         else:
             lobby.claimed_question_ids.add(question_id)
-            lobby.scores[session.session_id] = lobby.scores.get(session.session_id, 0) + 1
+            new_score = lobby.record_correct_win(session.session_id)
             lobby.last_winner_player_id = session.player_id
             winner_payload = {
                 "question_id": question_id,
@@ -515,22 +682,24 @@ async def handle_submit_answer(websocket: WebSocket, lobby: Lobby, session: Sess
             feedback = {
                 "question_id": question_id,
                 "correct": True,
+                "penalty": 0,
+                "score": new_score,
                 "message": "Correct!",
             }
-            if lobby.current_round >= lobby.round_count:
-                lobby.status = MATCH_FINISHED
-                lobby.question = None
-                finished_payload = {
-                    "scores": lobby.scores_payload(sessions),
-                    "round_count": lobby.round_count,
-                    "last_winner_player_id": lobby.last_winner_player_id,
-                }
+            if lobby.player_reached_target(session.session_id):
+                lobby.finish_match(FINISH_TARGET_SCORE)
+                finished = finished_payload(lobby)
             else:
                 next_question = lobby.start_next_question()
                 next_question_payload = {
                     **next_question.public_payload(),
                     "scores": lobby.scores_payload(sessions),
                     "status": lobby.status,
+                    "win_mode": lobby.win_mode,
+                    "target_score": lobby.target_score,
+                    "time_limit_seconds": lobby.time_limit_seconds,
+                    "ends_at": lobby.timer_ends_at,
+                    "remaining_seconds": lobby.remaining_seconds(),
                 }
 
     if stale:
@@ -545,14 +714,18 @@ async def handle_submit_answer(websocket: WebSocket, lobby: Lobby, session: Sess
     if feedback is not None:
         await websocket.send_json(lobby_event("answer_feedback", feedback))
 
+    if scores_updated is not None:
+        await broadcast_lobby(lobby, lobby_event("scores_updated", scores_updated))
+
     if winner_payload is None:
         return
 
     await broadcast_lobby(lobby, lobby_event("round_won", winner_payload))
     if next_question_payload is not None:
         await broadcast_lobby(lobby, lobby_event("question", next_question_payload))
-    if finished_payload is not None:
-        await broadcast_lobby(lobby, lobby_event("match_finished", finished_payload))
+    if finished is not None:
+        await broadcast_lobby(lobby, lobby_event("match_finished", finished))
+        await broadcast_lobby_state(lobby)
 
 
 @app.websocket("/ws/{game_id}")
@@ -637,49 +810,44 @@ async def websocket_endpoint(
                 await remove_player_from_lobby(session_id, notify_self=True)
                 await websocket.close()
                 return
+            elif event_type == "update_settings":
+                if lobby.host_session_id != session_id:
+                    await websocket.send_json(lobby_event("error", {"message": "Only the host can change match settings."}))
+                    continue
+                async with lobby.lock:
+                    try:
+                        settings = settings_from_payload(payload)
+                        lobby.apply_settings(
+                            win_mode=settings.get("win_mode"),
+                            target_score=settings.get("target_score"),
+                            time_limit_seconds=settings.get("time_limit_seconds"),
+                            difficulty=settings.get("difficulty"),
+                        )
+                    except ValueError as exc:
+                        await websocket.send_json(lobby_event("error", {"message": str(exc)}))
+                        continue
+                await broadcast_lobby_state(lobby)
             elif event_type == "start_match":
                 async with lobby.lock:
-                    error = await start_match_for_lobby(
-                        lobby,
-                        current_session,
-                        round_count=payload.get("round_count"),
-                        difficulty=payload.get("difficulty"),
-                    )
-                    countdown_payload = None
-                    if error is None:
-                        countdown_payload = {
-                            "seconds": lobby.countdown_seconds,
-                            "round_count": lobby.round_count,
-                            "difficulty": lobby.difficulty,
-                            "status": lobby.status,
-                            "scores": lobby.scores_payload(sessions),
-                        }
+                    error = await start_match_for_lobby(lobby, current_session, payload)
+                    started = countdown_payload(lobby) if error is None else None
                 if error:
                     await websocket.send_json(lobby_event("error", {"message": error}))
                     continue
-                await broadcast_lobby(lobby, lobby_event("match_countdown", countdown_payload))
+                await broadcast_lobby(lobby, lobby_event("match_countdown", started))
             elif event_type == "play_again":
                 async with lobby.lock:
                     error = await start_match_for_lobby(
                         lobby,
                         current_session,
-                        round_count=payload.get("round_count", lobby.round_count),
-                        difficulty=payload.get("difficulty", lobby.difficulty),
+                        payload,
                         require_finished=True,
                     )
-                    countdown_payload = None
-                    if error is None:
-                        countdown_payload = {
-                            "seconds": lobby.countdown_seconds,
-                            "round_count": lobby.round_count,
-                            "difficulty": lobby.difficulty,
-                            "status": lobby.status,
-                            "scores": lobby.scores_payload(sessions),
-                        }
+                    started = countdown_payload(lobby) if error is None else None
                 if error:
                     await websocket.send_json(lobby_event("error", {"message": error}))
                     continue
-                await broadcast_lobby(lobby, lobby_event("match_countdown", countdown_payload))
+                await broadcast_lobby(lobby, lobby_event("match_countdown", started))
             elif event_type == "submit_answer":
                 await handle_submit_answer(websocket, lobby, current_session, payload)
             elif event_type == "return_to_lobby":
@@ -690,11 +858,9 @@ async def websocket_endpoint(
                     if lobby.status not in (MATCH_FINISHED, MATCH_WAITING):
                         await websocket.send_json(lobby_event("error", {"message": "The match is still in progress."}))
                         continue
-                    lobby.cancel_countdown()
                     lobby.reset_match()
                 await broadcast_lobby(lobby, lobby_event("returned_to_lobby", {"game_id": game_id, "status": MATCH_WAITING}))
-                for member_id in list(lobby.players):
-                    await send_lobby_state(member_id, lobby)
+                await broadcast_lobby_state(lobby)
             else:
                 await websocket.send_json(lobby_event("error", {"message": "Unknown event type."}))
     except WebSocketDisconnect:

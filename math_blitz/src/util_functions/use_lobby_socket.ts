@@ -19,6 +19,11 @@ function applyScores(players: LobbyPlayer[], scores: ScoreEntry[]): LobbyPlayer[
     }))
 }
 
+function applyYouScore(you: LobbyPlayer, scores: ScoreEntry[]): LobbyPlayer {
+    const score = scores.find((entry) => entry.player_id === you.player_id)?.score
+    return score === undefined ? you : { ...you, score }
+}
+
 function applyPlayerList(
     players: LobbyPlayer[],
     updater: (players: LobbyPlayer[]) => LobbyPlayer[],
@@ -156,18 +161,34 @@ export function useLobbySocket(
                         ...current,
                         status: "COUNTDOWN",
                         countdown_seconds: raw.payload.seconds,
-                        round_count: raw.payload.round_count,
+                        win_mode: raw.payload.win_mode,
+                        target_score: raw.payload.target_score,
+                        time_limit_seconds: raw.payload.time_limit_seconds,
                         difficulty: raw.payload.difficulty,
                         question: null,
                         current_round: 0,
                         scores: raw.payload.scores,
                         players: applyScores(current.players, raw.payload.scores),
+                        you: applyYouScore(current.you, raw.payload.scores),
                         last_winner_player_id: null,
+                        leaderboard: [],
+                        finish_reason: null,
+                        ends_at: null,
+                        remaining_seconds: raw.payload.win_mode === "timer" ? raw.payload.time_limit_seconds : 0,
                     }
                 }
 
                 if (raw.type === "question") {
-                    const { scores, status: matchStatus, ...question } = raw.payload
+                    const {
+                        scores,
+                        status: matchStatus,
+                        win_mode,
+                        target_score,
+                        time_limit_seconds,
+                        ends_at,
+                        remaining_seconds,
+                        ...question
+                    } = raw.payload
                     return {
                         ...current,
                         status: matchStatus,
@@ -176,6 +197,21 @@ export function useLobbySocket(
                         countdown_seconds: 0,
                         scores,
                         players: applyScores(current.players, scores),
+                        you: applyYouScore(current.you, scores),
+                        win_mode,
+                        target_score,
+                        time_limit_seconds,
+                        ends_at,
+                        remaining_seconds,
+                    }
+                }
+
+                if (raw.type === "scores_updated") {
+                    return {
+                        ...current,
+                        scores: raw.payload.scores,
+                        players: applyScores(current.players, raw.payload.scores),
+                        you: applyYouScore(current.you, raw.payload.scores),
                     }
                 }
 
@@ -185,6 +221,7 @@ export function useLobbySocket(
                         question: current.question?.question_id === raw.payload.question_id ? null : current.question,
                         scores: raw.payload.scores,
                         players: applyScores(current.players, raw.payload.scores),
+                        you: applyYouScore(current.you, raw.payload.scores),
                         last_winner_player_id: raw.payload.winner_player_id,
                     }
                 }
@@ -196,7 +233,15 @@ export function useLobbySocket(
                         question: null,
                         scores: raw.payload.scores,
                         players: applyScores(current.players, raw.payload.scores),
+                        you: applyYouScore(current.you, raw.payload.scores),
                         last_winner_player_id: raw.payload.last_winner_player_id,
+                        leaderboard: raw.payload.leaderboard,
+                        finish_reason: raw.payload.finish_reason,
+                        win_mode: raw.payload.win_mode,
+                        target_score: raw.payload.target_score,
+                        time_limit_seconds: raw.payload.time_limit_seconds,
+                        difficulty: raw.payload.difficulty,
+                        remaining_seconds: 0,
                     }
                 }
 
@@ -208,6 +253,10 @@ export function useLobbySocket(
                         current_round: 0,
                         countdown_seconds: 0,
                         last_winner_player_id: null,
+                        leaderboard: [],
+                        finish_reason: null,
+                        ends_at: null,
+                        remaining_seconds: 0,
                     }
                 }
 

@@ -44,6 +44,10 @@ def test_create_game_returns_201_and_game_id(client):
     assert isinstance(body["data"]["game_id"], str)
     assert body["data"]["game_id"]
     assert body["data"]["game_id"] in main.lobbies
+    lobby = main.lobbies[body["data"]["game_id"]]
+    assert lobby.target_score == 15
+    assert lobby.difficulty == "medium"
+    assert lobby.win_mode == "target_score"
 
 
 def test_create_game_requires_session_and_player_name(client):

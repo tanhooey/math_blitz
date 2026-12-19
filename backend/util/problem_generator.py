@@ -20,9 +20,12 @@ from typing import Optional, Sequence
 
 DIFFICULTIES = ("easy", "medium", "hard")
 DEFAULT_DIFFICULTY = "medium"
-DEFAULT_ROUND_COUNT = 10
-MIN_ROUND_COUNT = 1
-MAX_ROUND_COUNT = 20
+WIN_MODES = ("target_score", "timer")
+DEFAULT_WIN_MODE = "target_score"
+TARGET_SCORES = (15, 30)
+DEFAULT_TARGET_SCORE = 15
+TIME_LIMITS = (60, 120)
+DEFAULT_TIME_LIMIT_SECONDS = 60
 MAX_GENERATION_ATTEMPTS = 100
 
 OPERATOR_SYMBOLS = {
@@ -63,7 +66,6 @@ OPERAND_RANGES = {
 class Problem:
     question_id: str
     round_number: int
-    total_rounds: int
     operands: tuple[int, ...]
     operators: tuple[str, ...]
     answer: int
@@ -80,7 +82,6 @@ class Problem:
         return {
             "question_id": self.question_id,
             "round": self.round_number,
-            "total_rounds": self.total_rounds,
             "prompt": self.prompt,
             "operands": list(self.operands),
             "operators": [OPERATOR_SYMBOLS[operator] for operator in self.operators],
@@ -96,13 +97,32 @@ def normalize_difficulty(value: Optional[str]) -> str:
     return difficulty
 
 
-def normalize_round_count(value: Optional[int]) -> int:
+def normalize_target_score(value: Optional[int]) -> int:
     if value is None:
-        return DEFAULT_ROUND_COUNT
+        return DEFAULT_TARGET_SCORE
     if isinstance(value, bool) or not isinstance(value, int):
-        raise ValueError("round_count must be an integer.")
-    if value < MIN_ROUND_COUNT or value > MAX_ROUND_COUNT:
-        raise ValueError(f"round_count must be between {MIN_ROUND_COUNT} and {MAX_ROUND_COUNT}.")
+        raise ValueError("target_score must be 15 or 30.")
+    if value not in TARGET_SCORES:
+        raise ValueError("target_score must be 15 or 30.")
+    return value
+
+
+def normalize_win_mode(value: Optional[str]) -> str:
+    if value is None:
+        return DEFAULT_WIN_MODE
+    win_mode = str(value).strip().lower()
+    if win_mode not in WIN_MODES:
+        raise ValueError("win_mode must be target_score or timer.")
+    return win_mode
+
+
+def normalize_time_limit_seconds(value: Optional[int]) -> int:
+    if value is None:
+        return DEFAULT_TIME_LIMIT_SECONDS
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError("time_limit_seconds must be 60 or 120.")
+    if value not in TIME_LIMITS:
+        raise ValueError("time_limit_seconds must be 60 or 120.")
     return value
 
 
@@ -208,7 +228,6 @@ def generate_problem(
     *,
     question_id: str,
     round_number: int,
-    total_rounds: int,
     difficulty: str = DEFAULT_DIFFICULTY,
     rng: Optional[random.Random] = None,
 ) -> Problem:
@@ -238,7 +257,6 @@ def generate_problem(
     return Problem(
         question_id=question_id,
         round_number=round_number,
-        total_rounds=total_rounds,
         operands=operands,
         operators=operators,
         answer=answer,
