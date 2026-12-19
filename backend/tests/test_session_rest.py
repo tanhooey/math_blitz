@@ -4,6 +4,14 @@ import main
 from tests.conftest import create_lobby, start_session
 
 
+def test_health_returns_ok_envelope_without_creating_session(client):
+    response = client.get("/api/health")
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok", "data": {"healthy": True}, "error": None}
+    assert "session_id" not in response.cookies
+    assert main.sessions == {}
+
+
 def test_start_session_mints_cookie_and_success_envelope(client):
     response = client.get("/api/start_session")
     assert response.status_code == 200

@@ -1,0 +1,9 @@
+services:
+  - type: web
+    name: math-blitz
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/health
+    autoDeploy: true
+    dockerfilePath: ./Dockerfile
+    dockerContext: .

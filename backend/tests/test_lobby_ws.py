@@ -251,6 +251,16 @@ def test_get_lobby_requires_membership(client):
     assert ok.json()["data"]["game_id"] == game_id
 
 
+def test_websocket_ping_returns_pong(client):
+    game_id = create_lobby(client, "Ada")
+    with lobby_websocket(client, game_id) as ws:
+        snapshot = ws.receive_json()
+        assert snapshot["type"] == "lobby_state"
+        ws.send_json({"type": "ping", "payload": {}})
+        pong = ws.receive_json()
+        assert pong == {"type": "pong", "payload": {}}
+
+
 def test_leave_game_rest_endpoint(client):
     game_id = create_lobby(client, "Ada")
     response = client.post("/api/leave_game")
