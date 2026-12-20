@@ -8,14 +8,14 @@ MathBlitz is a browser-based multiplayer math game. Players create or join a lob
 - Use **Copy code**, **Copy invite link**, or native **Share** when available. Opening `/?game=CODE` prefills the join form. Joining still requires a name and explicit submission.
 - Hosts can select any nonempty subset of `+`, `-`, `*`, `/`, `mod` and `percent`. The first four are selected by default. Easy uses two operands, medium three and hard four. Multiplication, division, remainder and percent-of run left to right before addition and subtraction. Division and percentage steps are exact and final answers are nonnegative integers.
 - **Solo play is allowed.** A lobby with one or more players can start a game.
-- The game format is **synchronized race-to-answer**:
+- Target-score matches use a **synchronized race-to-answer**:
   - Everyone in the lobby sees the same question at the same time.
   - The first player to answer correctly scores the point.
   - That question immediately disappears from every screen, and a new question appears for everyone.
 - Questions are generated infinitely until the match win condition is met. There is no question-count / round-limit win mode.
 - The host chooses a win mode at lobby creation and can change it in the lobby before a match starts:
   - **Target score:** first player to reach `15` or `30` points wins immediately.
-  - **Timer:** questions continue until `60` or `120` seconds expire. Highest score wins.
+  - **Timer:** players work through the same sequence independently under one shared 60 or 120 second clock. Each correct answer advances only that player. Highest score wins.
 - Scoring:
   - A correct answer that claims the question awards `+1`.
   - The first wrong guess by a player on a given question has **no penalty**.
@@ -200,10 +200,10 @@ Server events:
 - `player_joined` / `player_left` / `player_name_updated` / `host_changed`
 - `left_lobby` — acknowledgement for the leaving player
 - `match_countdown` — match is starting; payload includes `seconds`, `win_mode`, `target_score`, `time_limit_seconds`, and `difficulty`
-- `question` — the shared active question for every player (`question_id`, `round`, `prompt`, operands). The answer is never sent to clients. Timer matches also include `ends_at` and `remaining_seconds`.
+- `question` — the receiving player’s active question (`question_id`, `round`, `prompt`, operands). The answer is never sent to clients. Timer matches also include `ends_at` and `remaining_seconds`.
 - `answer_feedback` — private result for the submitting player. Wrong answers include `penalty` (`0` or `1`) and the player's updated `score`.
-- `scores_updated` — broadcast when a repeat wrong guess changes a score
-- `round_won` — first correct answer for the active `question_id`; includes updated scores
+- `scores_updated` — sent for repeat wrong guesses and to other players when a timed player scores
+- `round_won` — sent to everyone in target-score mode and only the solver in timed mode, with updated scores
 - `match_finished` — ranked leaderboard, stats, and `finish_reason` (`target_score` or `time_up`)
 - `returned_to_lobby` — lobby reset to `WAITING`
 - `pong` — keep-alive reply to `ping`
@@ -217,7 +217,7 @@ A brief disconnect starts a short reconnect grace period. Reloading with a valid
 - The browser may cache UI state, but it must not decide who scored, which question is active, or when a timer expires.
 - `GET /api/start_session` must not wipe an existing player's name or lobby.
 - Match status moves through `WAITING` → `COUNTDOWN` → `IN_PROGRESS` → `FINISHED`.
-- The first correct `submit_answer` for the active `question_id` wins the point. Later or stale submissions for that `question_id` are ignored.
+- In target-score mode, the first correct `submit_answer` for the active `question_id` wins the point. Later or stale submissions for that `question_id` are ignored.
 - Questions keep a 1-indexed `round` / `current_round` for display. There is no `total_rounds` cap.
 - Target-score matches end as soon as a player's score reaches `target_score`. Timer matches start a server deadline when the first question is issued and end when that deadline expires.
 - Reloading during a match restores the current question, round, scores, and remaining timer from the server snapshot.
@@ -249,8 +249,8 @@ Work proceeds in this order. Do not start a later phase until the current phase 
 ### Phase 3: Synchronized Race-to-Answer Game Loop
 
 - Host can start a match from the lobby with 1+ players. Non-hosts wait; non-host start attempts are rejected.
-- Server generates a shared mental-arithmetic question (`+`, `-`, `×`, `÷` with exact integer answers) and broadcasts it to every player in the lobby. Easy questions use 2 operands, medium questions use 3, and hard questions use 4–5. Chained expressions use standard operator precedence (`×`/`÷` before `+`/`-`).
-- Accept answers, award the point to the first correct responder, and immediately replace the question for everyone.
+- Server generates a shared mental-arithmetic question (`+`, `-`, `×`, `÷` with exact integer answers) and broadcasts it to every player in the lobby. Easy questions use 2 operands, medium questions use 3, and hard questions use 4. Chained expressions use standard operator precedence (`×`/`÷` before `+`/`-`).
+- In target-score mode, accept answers, award the point to the first correct responder, and immediately replace the question for everyone.
 - Reject late or duplicate answers after a question has been claimed.
 - Wrong answers give feedback to that player only and leave the question active.
 

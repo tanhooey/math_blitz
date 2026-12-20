@@ -71,7 +71,7 @@ async def round_events(connection):
     return public, feedback
 
 
-async def race_and_restart():
+async def race_and_restart(mode):
     env = dict(
         os.environ,
         REDIS_URL=os.environ["TEST_REDIS_URL"],
@@ -85,7 +85,7 @@ async def race_and_restart():
         for client in (host, guest):
             (await client.get("/api/start_session")).raise_for_status()
         host_session = host.cookies["session_id"]
-        game = await host.post("/api/create_game", json={"player_name": "Ada", "win_mode": "timer"})
+        game = await host.post("/api/create_game", json={"player_name": "Ada", "win_mode": mode})
         game_id = game.raise_for_status().json()["data"]["game_id"]
         join = await guest.post("/api/join_game", json={"player_name": "Bea", "game_id": game_id})
         join.raise_for_status()
@@ -100,12 +100,21 @@ async def race_and_restart():
                 "type": "submit_answer",
                 "payload": {"question_id": first["question_id"], "answer": solve_question(first)},
             })
-            await asyncio.gather(a.send(answer), b.send(answer))
-            (public_a, reply_a), (public_b, reply_b) = await asyncio.gather(round_events(a), round_events(b))
-            assert public_a == public_b
-            assert {reply_a["correct"], reply_b["correct"]} == {True, False}
-            assert (reply_a if reply_b["correct"] else reply_b)["ignored"]
-            second = public_a[1]["payload"]
+            if mode == "timer":
+                await a.send(answer)
+                second = await receive(a, "question")
+                assert json.loads(await b.recv())["type"] == "scores_updated"
+                await b.send(json.dumps({"type": "sync"}))
+                snapshot = await receive(b, "lobby_state")
+                assert snapshot["question"]["question_id"] == first["question_id"]
+                assert snapshot["current_round"] == 1
+            else:
+                await asyncio.gather(a.send(answer), b.send(answer))
+                (public_a, reply_a), (public_b, reply_b) = await asyncio.gather(round_events(a), round_events(b))
+                assert public_a == public_b
+                assert {reply_a["correct"], reply_b["correct"]} == {True, False}
+                assert (reply_a if reply_b["correct"] else reply_b)["ignored"]
+                second = public_a[1]["payload"]
             assert second["round"] == 2
             assert sorted(score["score"] for score in second["scores"]) == [0, 1]
 
@@ -121,11 +130,20 @@ async def race_and_restart():
             assert state["question"]["question_id"] == second["question_id"]
             assert state["scores"] == second["scores"]
             assert state["ends_at"] == first["ends_at"]
+            if mode == "timer":
+                async with ws(replacement, game_id, guest.cookies["session_id"]) as late:
+                    snapshot = await receive(late, "lobby_state")
+                    assert snapshot["question"]["question_id"] == first["question_id"]
+                    await late.send(answer)
+                    caught_up = await receive(late, "question")
+                    assert caught_up["question_id"] == second["question_id"]
+                    assert [p["score"] for p in caught_up["scores"]] == [1, 1]
 
 
 @pytest.mark.skipif(
     os.name != "posix" or not os.getenv("TEST_REDIS_URL"),
     reason="requires Unix socket inheritance and a dedicated TEST_REDIS_URL",
 )
-def test_two_workers_share_answers_and_recover_after_restart():
-    asyncio.run(race_and_restart())
+@pytest.mark.parametrize("mode", ["target_score", "timer"])
+def test_two_workers_share_answers_and_recover_after_restart(mode):
+    asyncio.run(race_and_restart(mode))

@@ -124,6 +124,9 @@ function emit(event: LobbyEvent) {
         remaining_seconds,
       }
     }
+    if (event.type === "scores_updated") {
+      socket.lobby = { ...socket.lobby, scores: event.payload.scores }
+    }
     if (event.type === "round_won") {
       socket.lobby = {
         ...socket.lobby,
@@ -165,6 +168,23 @@ describe("PlayPage answer submission", () => {
 
   afterEach(() => {
     cleanup()
+  })
+
+  it("keeps the timed question and draft when another player scores", () => {
+    socket.lobby = { ...lobbyFixture(questionFixture("q1", 1, "2 + 3")), win_mode: "timer" }
+    renderPlayPage()
+    fireEvent.change(answerInput(), { target: { value: "12" } })
+    emit({
+      type: "scores_updated",
+      payload: {
+        player_id: "p2", penalty: 0,
+        scores: [{ player_id: "p2", name: "Bea", score: 1 }],
+      },
+    })
+    expect(screen.getByText("Bea")).toBeVisible()
+    expect(screen.getByText("2 + 3")).toBeVisible()
+    expect(answerInput()).toHaveValue("12")
+    expect(answerInput()).toHaveFocus()
   })
 
   it("releases a pending submission when reconnecting to the same question", () => {

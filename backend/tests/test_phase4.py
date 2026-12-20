@@ -424,3 +424,25 @@ def test_invalid_start_settings_are_rejected(client):
         assert error["payload"]["message"] == "time_limit_seconds must be 60 or 120."
         lobby = client.get(f"/api/lobby/{game_id}").json()["data"]
         assert lobby["status"] == "WAITING"
+
+
+def test_timed_players_advance_independently(client):
+    game_id = create_lobby(client, "Ada", win_mode="timer")
+    guest = TestClient(main.app, base_url="https://testserver")
+    join_lobby(guest, game_id, "Bea")
+    with lobby_websocket(client, game_id) as host, lobby_websocket(guest, game_id) as peer:
+        first = start_match(host)["payload"]
+        assert receive_until(peer, "question")["payload"] == first
+        assert submit_wrong(peer, first)["payload"]["penalty"] == 0
+        win_questions(host, first, 1)
+        second = receive_until(host, "question")["payload"]
+        assert peer.receive_json()["type"] == "scores_updated"
+        assert submit_wrong(peer, first)["payload"]["penalty"] == 1
+        assert submit_wrong(host, first)["payload"]["ignored"]
+        win_questions(host, second, 1)
+        third = receive_until(host, "question")["payload"]
+        win_questions(peer, first, 1)
+        assert receive_until(peer, "question")["payload"]["question_id"] == second["question_id"]
+        assert submit_wrong(peer, second)["payload"]["penalty"] == 0
+        win_questions(peer, second, 1)
+        assert receive_until(peer, "question")["payload"]["question_id"] == third["question_id"]
