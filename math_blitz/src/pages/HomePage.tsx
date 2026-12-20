@@ -1,6 +1,7 @@
 import { useState } from "react"
 import type { FormEvent } from "react"
 import { useNavigate } from "react-router"
+import AccountPanel from "../components/AccountPanel.tsx"
 import Button from "../components/Button.tsx"
 import MatchSettingsPicker, {
   type MatchSettingsValue,
@@ -86,6 +87,7 @@ export default function HomePage() {
           <Button className="sm:flex-1" onClick={() => resetForm("create")}>Create lobby</Button>
           <Button className="sm:flex-1" variant="secondary" onClick={() => resetForm("join")}>Join lobby</Button>
         </div>
+        <AccountPanel />
       </PageShell>
     )
   }

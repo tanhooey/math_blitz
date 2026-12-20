@@ -7,6 +7,7 @@ class Session():
         self.player_id = get_random_string(12)
         self.name = None
         self.lobby_id = None
+        self.account_id: int | None = None
 
     def set_name(self, name: str):
         self.name = name

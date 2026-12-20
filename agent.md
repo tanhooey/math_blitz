@@ -77,7 +77,7 @@ Production runs as one Render Free Web Service with the Docker runtime. Render t
 
 - Blueprint: `render.yaml` (`runtime: docker`, `plan: free`, `healthCheckPath: /api/health`, `autoDeploy: true`)
 - Image: multi-stage `Dockerfile`. Node 24 builds `math_blitz/`; `python:3.13-slim` installs `requirements-unix.txt`, copies `backend/` and the frontend `dist/` to `/app/static`, and starts `python main.py`
-- Process: bind `0.0.0.0` on `PORT` (Render provides this; local default is `8000`) with one Uvicorn worker because sessions, lobbies, and match state are in memory
+- Process: bind `0.0.0.0` on `PORT` (Render provides this; local default is `8000`) with one worker by default. See [shared game state and accounts](PERSISTENCE.md) for multi-worker setup and recovery tests
 - TLS: when `SSL_KEY_FILE` and `SSL_CERT_FILE` are both set and the files exist, Uvicorn serves HTTPS for local development. When those files are absent, Uvicorn serves HTTP and trusts proxy headers (`X-Forwarded-Proto`, `X-Forwarded-For`) from Render
 - CORS: `CORS_ORIGINS` is a comma-separated allow-list and defaults to `http://localhost:5173` for the Vite dev server. Same-origin production traffic does not need extra CORS origins
 - Static files: FastAPI serves the SPA when a built frontend exists at `STATIC_DIR`, `../math_blitz/dist`, or `/app/static`. `/`, `/:gameId`, and `/:gameId/play` fall back to `index.html`. `/api/*` and `/ws/*` stay on the backend

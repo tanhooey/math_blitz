@@ -6,6 +6,7 @@ import PlayPage from "./PlayPage.tsx"
 
 const socket = vi.hoisted(() => {
   return {
+    status: "connected",
     lobby: null as LobbyState | null,
     onEvent: undefined as ((event: LobbyEvent) => void) | undefined,
     sendEvent: vi.fn(() => true),
@@ -32,7 +33,7 @@ vi.mock("../util_functions/use_lobby_socket.ts", async () => {
       }, [])
       return {
         lobby: socket.lobby,
-        status: "connected" as const,
+        status: socket.status,
         errorMessage: null,
         sendEvent: socket.sendEvent,
         markLeaving: vi.fn(),
@@ -153,6 +154,7 @@ function answerInput() {
 
 describe("PlayPage answer submission", () => {
   beforeEach(() => {
+    socket.status = "connected"
     socket.sendEvent.mockClear()
     socket.sendEvent.mockReturnValue(true)
     socket.lobby = lobbyFixture(questionFixture("q1", 1, "2 + 3"))
@@ -162,6 +164,20 @@ describe("PlayPage answer submission", () => {
 
   afterEach(() => {
     cleanup()
+  })
+
+  it("releases a pending submission when reconnecting to the same question", () => {
+    renderPlayPage()
+    fireEvent.change(answerInput(), { target: { value: "4" } })
+    fireEvent.submit(answerInput().closest("form")!)
+    expect(screen.getByText("Submit")).toBeDisabled()
+    socket.status = "disconnected"
+    act(notifyLobby)
+    expect(screen.getByText("Submit")).toBeDisabled()
+    socket.status = "connected"
+    emit({ type: "lobby_state", payload: lobbyFixture(questionFixture("q1", 1, "2 + 3")) })
+    expect(screen.getByText("Submit")).toBeEnabled()
+    expect(socket.sendEvent).toHaveBeenCalledTimes(1)
   })
 
   it("treats empty Enter/submit as a silent no-op", () => {

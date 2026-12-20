@@ -18,5 +18,5 @@ COPY backend/ ./backend/
 COPY --from=frontend /frontend/dist ./static
 WORKDIR /app/backend
 EXPOSE 8000
-# Game state is in-memory, so run a single Uvicorn worker.
+# main.py allows multiple workers only when REDIS_URL is configured.
 CMD ["python", "main.py"]

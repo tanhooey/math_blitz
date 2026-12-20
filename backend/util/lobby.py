@@ -62,8 +62,6 @@ class Lobby:
         self.connected: set[str] = set()
         self.lock = asyncio.Lock()
         self.broadcast_lock = asyncio.Lock()
-        self.countdown_task: Optional[asyncio.Task] = None
-        self.timer_task: Optional[asyncio.Task] = None
         self.win_mode = normalize_win_mode(win_mode)
         self.target_score = normalize_target_score(target_score)
         self.time_limit_seconds = normalize_time_limit_seconds(time_limit_seconds)
@@ -72,8 +70,6 @@ class Lobby:
 
     def reset_match(self) -> None:
         """Clear per-match state while keeping lobby settings."""
-        self.cancel_countdown()
-        self.cancel_timer()
         self.status = MATCH_WAITING
         self.current_round = 0
         self.question: Optional[Problem] = None
@@ -85,7 +81,8 @@ class Lobby:
         self.wrong_guesses: Dict[str, int] = {}
         self.match_id: Optional[str] = None
         self.claimed_question_ids: set[str] = set()
-        self.countdown_seconds = 0
+        self.countdown_ends_at: Optional[float] = None
+        self.timer_duration: Optional[float] = None
         self.last_winner_player_id: Optional[str] = None
         self.timer_ends_at: Optional[float] = None
         self.finish_reason: Optional[str] = None
@@ -124,18 +121,6 @@ class Lobby:
     def is_joinable(self) -> bool:
         return self.status == MATCH_WAITING
 
-    def cancel_countdown(self) -> None:
-        task = getattr(self, "countdown_task", None)
-        self.countdown_task = None
-        if task is not None and not task.done():
-            task.cancel()
-
-    def cancel_timer(self) -> None:
-        task = getattr(self, "timer_task", None)
-        self.timer_task = None
-        if task is not None and not task.done():
-            task.cancel()
-
     def apply_settings(
         self,
         win_mode: Optional[str] = None,
@@ -165,8 +150,6 @@ class Lobby:
             raise ValueError("A match is already in progress.")
         if not self.players:
             raise ValueError("At least one player is required to start a match.")
-        self.cancel_countdown()
-        self.cancel_timer()
         if win_mode is not None:
             self.win_mode = normalize_win_mode(win_mode)
         if target_score is not None:
@@ -175,20 +158,31 @@ class Lobby:
             self.time_limit_seconds = normalize_time_limit_seconds(time_limit_seconds)
         if difficulty is not None:
             self.difficulty = normalize_difficulty(difficulty)
-        self.current_round = 0
-        self.question = None
-        self.question_issued_at = None
-        self.scores = {session_id: 0 for session_id in self.players}
-        self.stats = {session_id: PlayerMatchStats() for session_id in self.players}
-        self.wrong_guesses = {}
+        self.reset_match()
         self.match_id = get_random_string(10)
-        self.claimed_question_ids = set()
-        self.last_winner_player_id = None
-        self.timer_ends_at = None
-        self.finish_reason = None
         self.status = MATCH_COUNTDOWN
 
+    def schedule_countdown(self, delay: float, timer_duration: float) -> None:
+        self.countdown_ends_at = time.time() + max(0.0, delay)
+        if self.win_mode == "timer":
+            self.timer_duration = timer_duration
+
+    @property
+    def countdown_seconds(self) -> int:
+        if self.countdown_ends_at is None:
+            return 0
+        return max(0, math.ceil(self.countdown_ends_at - time.time()))
+
+    def timer_expired(self) -> bool:
+        return (
+            self.status == MATCH_IN_PROGRESS
+            and self.win_mode == "timer"
+            and self.timer_ends_at is not None
+            and time.time() >= self.timer_ends_at
+        )
+
     def start_next_question(self) -> Problem:
+        self.countdown_ends_at = None
         self.current_round += 1
         self.wrong_guesses = {}
         question_id = f"{self.match_id}-{self.current_round}-{get_random_string(6)}"
@@ -197,12 +191,11 @@ class Lobby:
             round_number=self.current_round,
             difficulty=self.difficulty,
         )
-        self.question_issued_at = time.monotonic()
+        self.question_issued_at = time.time()
         self.status = MATCH_IN_PROGRESS
         return self.question
 
     def start_match_timer(self, duration_seconds: float) -> None:
-        self.cancel_timer()
         self.timer_ends_at = time.time() + max(0.0, float(duration_seconds))
 
     def remaining_seconds(self) -> int:
@@ -245,7 +238,7 @@ class Lobby:
         stats.correct_answers += 1
         elapsed_ms = 0
         if self.question_issued_at is not None:
-            elapsed_ms = max(0, int(round((time.monotonic() - self.question_issued_at) * 1000)))
+            elapsed_ms = max(0, int(round((time.time() - self.question_issued_at) * 1000)))
         if stats.fastest_correct_ms is None or elapsed_ms < stats.fastest_correct_ms:
             stats.fastest_correct_ms = elapsed_ms
         return self.scores[session_id]
@@ -257,7 +250,6 @@ class Lobby:
         )
 
     def finish_match(self, reason: str) -> None:
-        self.cancel_timer()
         self.status = MATCH_FINISHED
         self.question = None
         self.question_issued_at = None

@@ -85,6 +85,8 @@ export function useLobbySocket(
             onEventRef.current?.(raw)
 
             if (raw.type === "lobby_state") {
+                retryAttempt = 0
+                setStatus("connected")
                 applySnapshot(raw.payload)
                 return
             }
@@ -290,8 +292,7 @@ export function useLobbySocket(
                 if (cancelled) {
                     return
                 }
-                retryAttempt = 0
-                setStatus("connected")
+                // Wait for the authoritative lobby snapshot before enabling play.
                 stopPing()
                 pingTimer = window.setInterval(() => {
                     if (socket.readyState === WebSocket.OPEN) {
@@ -314,9 +315,14 @@ export function useLobbySocket(
                 }
             }
 
-            socket.onclose = () => {
+            socket.onclose = (event) => {
                 stopPing()
                 if (cancelled || leavingRef.current) {
+                    return
+                }
+                if ([4401, 4403, 4404].includes(event.code)) {
+                    setLobby(null)
+                    setStatus("error")
                     return
                 }
                 setStatus("disconnected")
@@ -361,7 +367,7 @@ export function useLobbySocket(
 
     const sendEvent = (type: string, payload: Record<string, unknown> = {}) => {
         const socket = socketRef.current
-        if (!socket || socket.readyState !== WebSocket.OPEN) {
+        if (status !== "connected" || !socket || socket.readyState !== WebSocket.OPEN) {
             return false
         }
         socket.send(JSON.stringify({ type, payload }))
