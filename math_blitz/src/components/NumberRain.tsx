@@ -1,8 +1,6 @@
 import { useEffect, useRef } from "react"
 import "./number-rain.css"
 
-const rowHeight = 32
-const stripHeight = rowHeight * 32
 const breathDuration = 1800
 
 type Breath = { x: number; y: number; start: number }
@@ -10,11 +8,12 @@ type Breath = { x: number; y: number; start: number }
 // Cache each column as a tile so the animation doesn't have to typeset every frame.
 function makeColumn(index: number, width: number, scale: number) {
   const strip = document.createElement("canvas")
-  strip.width = width * scale
-  strip.height = stripHeight * scale
+  const rowHeight = Math.max(2, Math.round(21 * scale))
+  const stripHeight = rowHeight * 32
+  strip.width = width
+  strip.height = stripHeight
   const brush = strip.getContext("2d")!
-  brush.scale(scale, scale)
-  brush.font = "500 16px ui-monospace, monospace"
+  brush.font = `500 ${Math.round(12 * scale)}px ui-monospace, monospace`
   brush.textAlign = "center"
   brush.textBaseline = "middle"
 
@@ -23,14 +22,14 @@ function makeColumn(index: number, width: number, scale: number) {
     const wave = Math.cos(phase + y / stripHeight * Math.PI * 4)
     const grey = Math.round(40 + 12 * wave + 26 * Math.random())
     brush.fillStyle = `rgb(${grey} ${grey} ${grey + 2})`
-    brush.fillText(String(Math.floor(Math.random() * 10)), width / 2, y)
+    brush.fillText(String(Math.floor(Math.random() * 10)), Math.round(width / 2), Math.round(y))
   }
 
   return {
     strip,
     x: index * width,
     offset: Math.random() * stripHeight,
-    velocity: (index % 2 ? -1 : 1) * (9 + 14 * Math.random()),
+    velocity: (index % 2 ? -1 : 1) * (9 + 14 * Math.random()) * scale,
   }
 }
 
@@ -47,6 +46,7 @@ export default function NumberRain() {
     const motion = window.matchMedia("(prefers-reduced-motion: reduce)")
     let columns: ReturnType<typeof makeColumn>[] = []
     let breaths: Breath[] = []
+    let scale = window.devicePixelRatio
     let width = 0
     let height = 0
     let frame = 0
@@ -59,11 +59,11 @@ export default function NumberRain() {
         const seconds = motion.matches ? 0 : Math.min(now - previous, 100) / 1000
         previous = now
         ctx.clearRect(0, 0, width, height)
-        const columnWidth = width / columns.length
         for (const column of columns) {
+          const stripHeight = column.strip.height
           column.offset = (column.offset + seconds * column.velocity + stripHeight) % stripHeight
-          for (let y = column.offset - stripHeight; y < height; y += stripHeight) {
-            ctx.drawImage(column.strip, column.x, y, columnWidth, stripHeight)
+          for (let y = Math.round(column.offset) - stripHeight; y < height; y += stripHeight) {
+            ctx.drawImage(column.strip, column.x, y)
           }
         }
 
@@ -73,7 +73,7 @@ export default function NumberRain() {
         for (const { x, y, start } of breaths) {
           const progress = Math.max(0, now - start) / breathDuration
           const intensity = Math.sin(Math.PI * Math.pow(progress, 0.64)) ** 2
-          const radius = Math.min(width * 0.45, 270) * (0.72 + intensity * 0.28)
+          const radius = Math.min(width * 0.45, 270 * scale) * (0.72 + intensity * 0.28)
           const light = ctx.createRadialGradient(x, y, 0, x, y, radius)
           light.addColorStop(0, `rgba(255,255,255,${intensity * 0.95})`)
           light.addColorStop(1, "transparent")
@@ -92,26 +92,35 @@ export default function NumberRain() {
       frame = requestAnimationFrame(draw)
     }
     const resize = () => {
-      width = canvas.clientWidth
-      height = canvas.clientHeight
+      // Rasterize and blit 1:1 in physical pixels, even at fractional zoom.
+      scale = window.devicePixelRatio
+      const bounds = canvas.getBoundingClientRect()
+      width = Math.round(bounds.width * scale)
+      height = Math.round(bounds.height * scale)
       if (!width || !height) {
         cancelAnimationFrame(frame)
         return
       }
-      const scale = Math.min(window.devicePixelRatio, 2)
-      canvas.width = width * scale
-      canvas.height = height * scale
-      ctx.setTransform(scale, 0, 0, scale, 0, 0)
-      const count = Math.max(1, Math.round(width / (width < 640 ? 30 : 38)))
-      columns = Array.from({ length: count }, (_, i) => makeColumn(i, width / count, scale))
+      canvas.width = width
+      canvas.height = height
+      const pitch = Math.max(1, Math.round((bounds.width < 640 ? 19 : 23) * scale))
+      const count = Math.ceil(width / pitch)
+      columns = Array.from({ length: count }, (_, i) => makeColumn(i, pitch, scale))
       restart()
     }
     const press = (event: PointerEvent) => {
       if (motion.matches || event.button !== 0) return
       if (event.target instanceof Element && event.target.closest("button, a, input, select, label, textarea")) return
-      breaths = [...breaths.slice(-3), { x: event.clientX, y: event.clientY, start: performance.now() }]
+      breaths = [...breaths.slice(-3), { x: event.clientX * scale, y: event.clientY * scale, start: performance.now() }]
     }
 
+    let density = window.matchMedia(`(resolution: ${scale}dppx)`)
+    const changeDensity = () => {
+      resize()
+      density = window.matchMedia(`(resolution: ${scale}dppx)`)
+      density.addEventListener("change", changeDensity, { once: true })
+    }
+    density.addEventListener("change", changeDensity, { once: true })
     resize()
     window.addEventListener("pointerdown", press, { passive: true })
     window.addEventListener("resize", resize)
@@ -120,6 +129,7 @@ export default function NumberRain() {
     highContrast.addEventListener("change", resize)
     return () => {
       cancelAnimationFrame(frame)
+      density.removeEventListener("change", changeDensity)
       window.removeEventListener("pointerdown", press)
       window.removeEventListener("resize", resize)
       document.removeEventListener("visibilitychange", restart)

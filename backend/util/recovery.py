@@ -26,10 +26,10 @@ def advance_match(lobby: Lobby) -> Literal["question", "match_finished"] | None:
     return None
 
 
-def question_payload(lobby: Lobby, sessions: dict[str, Session]) -> dict:
+def question_payload(lobby: Lobby, sessions: dict[str, Session], session_id: str | None = None) -> dict:
     """Use the same public question fields for both initial and subsequent rounds."""
     return {
-        **lobby.question.public_payload(),
+        **lobby.question_for(session_id).public_payload(),
         "scores": lobby.scores_payload(sessions),
         "status": lobby.status,
         "win_mode": lobby.win_mode,

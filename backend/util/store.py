@@ -41,8 +41,13 @@ def _encode_lobby(lobby: Lobby) -> dict:
     data["connected"] = sorted(lobby.connected)
     data["claimed_question_ids"] = sorted(lobby.claimed_question_ids)
     data["stats"] = {sid: asdict(stats) for sid, stats in lobby.stats.items()}
+    data["timed_sequence"] = [asdict(q) for q in lobby.timed_sequence]
     data["question"] = asdict(lobby.question) if lobby.question else None
     return data
+
+
+def _decode_problem(data: dict) -> Problem:
+    return Problem(**{**data, "operands": tuple(data["operands"]), "operators": tuple(data["operators"])})
 
 
 def _decode_lobby(data: dict) -> Lobby:
@@ -50,11 +55,9 @@ def _decode_lobby(data: dict) -> Lobby:
     data["connected"] = set(data["connected"])
     data["claimed_question_ids"] = set(data["claimed_question_ids"])
     data["stats"] = {sid: PlayerMatchStats(**s) for sid, s in data["stats"].items()}
-    question = data["question"]
-    if question:
-        question["operands"] = tuple(question["operands"])
-        question["operators"] = tuple(question["operators"])
-        data["question"] = Problem(**question)
+    if data["question"]:
+        data["question"] = _decode_problem(data["question"])
+    data["timed_sequence"] = [_decode_problem(q) for q in data.get("timed_sequence", [])]
     vars(lobby).update(data)
     return lobby
 

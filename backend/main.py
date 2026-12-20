@@ -229,7 +229,7 @@ def lobby_state_payload(lobby: Lobby, viewer: Session) -> dict:
     host_player_id = None
     if lobby.host_session_id and lobby.host_session_id in state().sessions:
         host_player_id = state().sessions[lobby.host_session_id].player_id
-    match = lobby.match_payload(state().sessions)
+    match = lobby.match_payload(state().sessions, viewer.session_id)
     return {
         "game_id": lobby.id,
         "host_player_id": host_player_id,
@@ -658,7 +658,7 @@ async def handle_submit_answer(websocket: WebSocket, lobby: Lobby, session: Sess
     stale = False
 
     async with lobby.lock:
-        active = lobby.question
+        active = lobby.question_for(session.session_id)
         if (
             lobby.status != MATCH_IN_PROGRESS
             or lobby.timer_expired()
@@ -684,7 +684,8 @@ async def handle_submit_answer(websocket: WebSocket, lobby: Lobby, session: Sess
                     "penalty": penalty,
                 }
         else:
-            lobby.claimed_question_ids.add(question_id)
+            if lobby.win_mode != "timer":
+                lobby.claimed_question_ids.add(question_id)
             new_score = lobby.record_correct_win(session.session_id)
             lobby.last_winner_player_id = session.player_id
             winner_payload = {
@@ -701,7 +702,10 @@ async def handle_submit_answer(websocket: WebSocket, lobby: Lobby, session: Sess
                 "score": new_score,
                 "message": "Correct!",
             }
-            if lobby.player_reached_target(session.session_id):
+            if lobby.win_mode == "timer":
+                lobby.advance_timed_player(session.session_id)
+                next_question_payload = question_payload(lobby, state().sessions, session.session_id)
+            elif lobby.player_reached_target(session.session_id):
                 lobby.finish_match(FINISH_TARGET_SCORE)
                 queue_result(lobby)
                 finished = finished_payload(lobby)
@@ -731,6 +735,14 @@ async def handle_submit_answer(websocket: WebSocket, lobby: Lobby, session: Sess
     # back-to-back. State mutation stays on lobby.lock; this lock only
     # serializes the follow-up broadcasts for this lobby.
     async with lobby.broadcast_lock:
+        if lobby.win_mode == "timer":
+            # A peer's score must never reset another player's question or draft.
+            for kind, data in (("round_won", winner_payload), ("question", next_question_payload)):
+                await cm.send_json(session.session_id, lobby_event(kind, data), game_id=lobby.id)
+            await broadcast_lobby(lobby, lobby_event("scores_updated", {
+                "scores": winner_payload["scores"], "player_id": session.player_id, "penalty": 0,
+            }), exclude=session.session_id)
+            return
         await broadcast_lobby(lobby, lobby_event("round_won", winner_payload))
         if next_question_payload is not None:
             await broadcast_lobby(lobby, lobby_event("question", next_question_payload))
