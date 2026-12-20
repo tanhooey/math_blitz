@@ -6,18 +6,17 @@ import main
 
 @pytest.fixture(autouse=True)
 def reset_app_state(monkeypatch):
+    monkeypatch.delenv("REDIS_URL", raising=False)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    main.runtime.local.extra.clear()
     monkeypatch.setenv("LOBBY_RECONNECT_GRACE_SECONDS", "0.25")
     monkeypatch.setenv("MATCH_COUNTDOWN_SECONDS", "0")
-    for lobby in list(main.lobbies.values()):
-        lobby.cancel_countdown()
     main.lobbies.clear()
     main.sessions.clear()
     main.cm.active_connections.clear()
     main.disconnect_deadlines.clear()
     main.disconnect_lobbies.clear()
     yield
-    for lobby in list(main.lobbies.values()):
-        lobby.cancel_countdown()
     main.lobbies.clear()
     main.sessions.clear()
     main.cm.active_connections.clear()

@@ -8,6 +8,7 @@ class CreateGame(BaseModel):
     target_score: Optional[int] = None
     time_limit_seconds: Optional[int] = None
     difficulty: Optional[str] = None
+    operators: Optional[List[str]] = None
 
 class GameIdData(BaseModel):
     game_id: str
@@ -51,6 +52,7 @@ class LobbyStateData(BaseModel):
     target_score: int = 15
     time_limit_seconds: int = 60
     difficulty: str = "medium"
+    operators: List[str]
     current_round: int = 0
     countdown_seconds: int = 0
     ends_at: Optional[float] = None

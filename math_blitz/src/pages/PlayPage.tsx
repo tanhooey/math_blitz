@@ -49,6 +49,8 @@ export default function PlayPage() {
   } = useLobbySocket(gameId, () => navigate("/"), (event) => {
     if (event.type === "lobby_state") {
       activeQuestionIdRef.current = event.payload.question?.question_id ?? null
+      setCountdownLeft(event.payload.countdown_seconds)
+      setRoundBanner(null)
     }
     if (event.type === "answer_feedback") {
       if (isStaleQuestionEvent(event.payload.question_id, activeQuestionIdRef.current)) {
@@ -111,6 +113,11 @@ export default function PlayPage() {
   const activeQuestionId = question?.question_id ?? null
   const leaderboard = lobby?.leaderboard ?? []
 
+  // Feedback may have been lost when the socket closed, even on the same question.
+  if (submitting && status !== "connected") {
+    setSubmitting(false)
+  }
+
   if (activeQuestionId !== seenQuestionId) {
     const shouldLock = Boolean(activeQuestionId && (seenQuestionId !== null || hadActiveQuestion))
     setSeenQuestionId(activeQuestionId)
@@ -166,7 +173,7 @@ export default function PlayPage() {
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
-    if (!question || submitting || inputLocked) {
+    if (status !== "connected" || !question || submitting || inputLocked) {
       return
     }
     const trimmed = trimmedAnswer(answer)
@@ -217,6 +224,7 @@ export default function PlayPage() {
       target_score: lobby.target_score,
       time_limit_seconds: lobby.time_limit_seconds,
       difficulty: lobby.difficulty,
+      operators: lobby.operators,
     })
   }
 

@@ -49,6 +49,7 @@ def test_create_game_defaults_and_rejects_invalid_settings(client):
     game_id = created.json()["data"]["game_id"]
     lobby = client.get(f"/api/lobby/{game_id}").json()["data"]
     assert lobby["target_score"] == 15
+    assert lobby["operators"] == ["+", "-", "*", "/"]
     assert lobby["difficulty"] == "medium"
     assert lobby["win_mode"] == "target_score"
     assert lobby["time_limit_seconds"] == 60
@@ -57,6 +58,10 @@ def test_create_game_defaults_and_rejects_invalid_settings(client):
         {"player_name": "Ada", "target_score": 10},
         {"player_name": "Ada", "target_score": 20},
         {"player_name": "Ada", "difficulty": "extreme"},
+        {"player_name": "Ada", "operators": []},
+        {"player_name": "Ada", "operators": ["+", "+"]},
+        {"player_name": "Ada", "operators": ["sqrt"]},
+        {"player_name": "Ada", "operators": "mod"},
         {"player_name": "Ada", "win_mode": "rounds"},
         {"player_name": "Ada", "win_mode": "timer", "time_limit_seconds": 90},
         {"player_name": "Ada", "time_limit_seconds": 45},
@@ -96,13 +101,19 @@ def test_host_can_update_lobby_settings(client):
             receive_until(host_ws, "lobby_state")
             host_ws.send_json({
                 "type": "update_settings",
-                "payload": {"win_mode": "timer", "time_limit_seconds": 120, "difficulty": "hard"},
+                "payload": {
+                    "win_mode": "timer",
+                    "time_limit_seconds": 120,
+                    "difficulty": "hard",
+                    "operators": ["mod", "percent"],
+                },
             })
             host_state = receive_until(host_ws, "lobby_state")["payload"]
             guest_state = receive_until(guest_ws, "lobby_state")["payload"]
             assert host_state["win_mode"] == "timer"
             assert host_state["time_limit_seconds"] == 120
             assert guest_state["difficulty"] == "hard"
+            assert guest_state["operators"] == host_state["operators"] == ["mod", "percent"]
 
             guest_ws.send_json({"type": "update_settings", "payload": {"target_score": 30}})
             error = receive_until(guest_ws, "error")
@@ -111,6 +122,29 @@ def test_host_can_update_lobby_settings(client):
             host_ws.send_json({"type": "update_settings", "payload": {"target_score": 12}})
             invalid = receive_until(host_ws, "error")
             assert invalid["payload"]["message"] == "target_score must be 15 or 30."
+
+
+def test_operator_filter_survives_invalid_change_and_rematch(client):
+    game_id = create_lobby(client, "Ada", operators=["mod"], difficulty="easy")
+    with lobby_websocket(client, game_id) as ws:
+        assert receive_until(ws, "lobby_state")["payload"]["operators"] == ["mod"]
+        ws.send_json({"type": "update_settings", "payload": {"difficulty": "hard", "operators": []}})
+        receive_until(ws, "error")
+        ws.send_json({"type": "start_match", "payload": {"operators": [{}]}})
+        receive_until(ws, "error")
+        lobby = client.get(f"/api/lobby/{game_id}").json()["data"]
+        assert lobby["operators"] == ["mod"]
+        assert lobby["difficulty"] == "easy"
+        question = start_match(ws)["payload"]
+        assert question["operators"] == ["mod"]
+        win_questions(ws, question, 15)
+        assert receive_until(ws, "match_finished")["payload"]["operators"] == ["mod"]
+        ws.send_json({"type": "play_again", "payload": {"operators": ["percent"]}})
+        assert receive_until(ws, "match_countdown")["payload"]["operators"] == ["percent"]
+        assert receive_until(ws, "question")["payload"]["operators"] == ["percent"]
+        lobby = client.get(f"/api/lobby/{game_id}").json()["data"]
+        assert lobby["operators"] == ["percent"]
+        assert lobby["question"]["operators"] == ["percent"]
 
 
 def test_target_score_ends_match_immediately(client):

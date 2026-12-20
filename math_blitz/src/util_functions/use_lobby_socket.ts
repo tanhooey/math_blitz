@@ -85,6 +85,8 @@ export function useLobbySocket(
             onEventRef.current?.(raw)
 
             if (raw.type === "lobby_state") {
+                retryAttempt = 0
+                setStatus("connected")
                 applySnapshot(raw.payload)
                 return
             }
@@ -178,6 +180,7 @@ export function useLobbySocket(
                         target_score: raw.payload.target_score,
                         time_limit_seconds: raw.payload.time_limit_seconds,
                         difficulty: raw.payload.difficulty,
+                        operators: raw.payload.operators ?? current.operators,
                         question: null,
                         current_round: 0,
                         scores: raw.payload.scores,
@@ -254,6 +257,7 @@ export function useLobbySocket(
                         target_score: raw.payload.target_score,
                         time_limit_seconds: raw.payload.time_limit_seconds,
                         difficulty: raw.payload.difficulty,
+                        operators: raw.payload.operators ?? current.operators,
                         remaining_seconds: 0,
                     }
                 }
@@ -290,8 +294,7 @@ export function useLobbySocket(
                 if (cancelled) {
                     return
                 }
-                retryAttempt = 0
-                setStatus("connected")
+                // Wait for the authoritative lobby snapshot before enabling play.
                 stopPing()
                 pingTimer = window.setInterval(() => {
                     if (socket.readyState === WebSocket.OPEN) {
@@ -314,9 +317,14 @@ export function useLobbySocket(
                 }
             }
 
-            socket.onclose = () => {
+            socket.onclose = (event) => {
                 stopPing()
                 if (cancelled || leavingRef.current) {
+                    return
+                }
+                if ([4401, 4403, 4404].includes(event.code)) {
+                    setLobby(null)
+                    setStatus("error")
                     return
                 }
                 setStatus("disconnected")
@@ -361,7 +369,7 @@ export function useLobbySocket(
 
     const sendEvent = (type: string, payload: Record<string, unknown> = {}) => {
         const socket = socketRef.current
-        if (!socket || socket.readyState !== WebSocket.OPEN) {
+        if (status !== "connected" || !socket || socket.readyState !== WebSocket.OPEN) {
             return false
         }
         socket.send(JSON.stringify({ type, payload }))
