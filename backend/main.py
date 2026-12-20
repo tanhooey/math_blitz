@@ -32,6 +32,7 @@ from util.lobby import (
 )
 from util.problem_generator import (
     normalize_difficulty,
+    normalize_operators,
     normalize_target_score,
     normalize_time_limit_seconds,
     normalize_win_mode,
@@ -198,27 +199,20 @@ def require_game_id(game_id: str | None) -> str:
     return game_id.strip()
 
 
-def parse_lobby_settings(
-    *,
-    win_mode=None,
-    target_score=None,
-    time_limit_seconds=None,
-    difficulty=None,
-    require_all: bool = False,
-) -> dict:
-    try:
-        parsed = {}
-        if require_all or win_mode is not None:
-            parsed["win_mode"] = normalize_win_mode(win_mode)
-        if require_all or target_score is not None:
-            parsed["target_score"] = normalize_target_score(target_score)
-        if require_all or time_limit_seconds is not None:
-            parsed["time_limit_seconds"] = normalize_time_limit_seconds(time_limit_seconds)
-        if require_all or difficulty is not None:
-            parsed["difficulty"] = normalize_difficulty(difficulty)
-        return parsed
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+def settings_from_payload(payload: dict) -> dict:
+    """Validate all supplied settings before changing a lobby or leaving another."""
+    normalizers = {
+        "win_mode": normalize_win_mode,
+        "target_score": normalize_target_score,
+        "time_limit_seconds": normalize_time_limit_seconds,
+        "difficulty": normalize_difficulty,
+        "operators": normalize_operators,
+    }
+    return {
+        key: normalize(payload[key])
+        for key, normalize in normalizers.items()
+        if payload.get(key) is not None
+    }
 
 
 def player_payload(session: Session, lobby: Lobby) -> dict:
@@ -257,6 +251,7 @@ def lobby_state_model(snapshot: dict) -> LobbyStateData:
         target_score=snapshot["target_score"],
         time_limit_seconds=snapshot["time_limit_seconds"],
         difficulty=snapshot["difficulty"],
+        operators=snapshot["operators"],
         current_round=snapshot["current_round"],
         countdown_seconds=snapshot["countdown_seconds"],
         ends_at=snapshot["ends_at"],
@@ -277,6 +272,7 @@ def finished_payload(lobby: Lobby) -> dict:
         "target_score": lobby.target_score,
         "time_limit_seconds": lobby.time_limit_seconds,
         "difficulty": lobby.difficulty,
+        "operators": lobby.operators,
         "finish_reason": lobby.finish_reason,
         "last_winner_player_id": lobby.last_winner_player_id,
         "status": lobby.status,
@@ -339,25 +335,10 @@ def countdown_payload(lobby: Lobby) -> dict:
         "target_score": lobby.target_score,
         "time_limit_seconds": lobby.time_limit_seconds,
         "difficulty": lobby.difficulty,
+        "operators": lobby.operators,
         "status": lobby.status,
         "scores": lobby.scores_payload(state().sessions),
     }
-
-
-def settings_from_payload(payload: dict) -> dict:
-    parsed = {}
-    try:
-        if "win_mode" in payload and payload.get("win_mode") is not None:
-            parsed["win_mode"] = normalize_win_mode(payload.get("win_mode"))
-        if "target_score" in payload and payload.get("target_score") is not None:
-            parsed["target_score"] = normalize_target_score(payload.get("target_score"))
-        if "time_limit_seconds" in payload and payload.get("time_limit_seconds") is not None:
-            parsed["time_limit_seconds"] = normalize_time_limit_seconds(payload.get("time_limit_seconds"))
-        if "difficulty" in payload and payload.get("difficulty") is not None:
-            parsed["difficulty"] = normalize_difficulty(payload.get("difficulty"))
-    except ValueError as exc:
-        raise ValueError(str(exc)) from exc
-    return parsed
 
 
 async def start_match_for_lobby(
@@ -382,12 +363,7 @@ async def start_match_for_lobby(
     except ValueError as exc:
         return str(exc)
 
-    lobby.begin_match(
-        win_mode=settings.get("win_mode"),
-        target_score=settings.get("target_score"),
-        time_limit_seconds=settings.get("time_limit_seconds"),
-        difficulty=settings.get("difficulty"),
-    )
+    lobby.begin_match(**settings)
     lobby.schedule_countdown(
         match_countdown_seconds(), match_time_limit_seconds(lobby.time_limit_seconds)
     )
@@ -546,13 +522,10 @@ async def create_game(
 ) -> ResponseEnvelope[GameIdData]:
     current_session = require_session(session_id)
     host_name = require_player_name(game.player_name)
-    settings = parse_lobby_settings(
-        win_mode=game.win_mode,
-        target_score=game.target_score,
-        time_limit_seconds=game.time_limit_seconds,
-        difficulty=game.difficulty,
-        require_all=True,
-    )
+    try:
+        settings = settings_from_payload(game.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     await leave_current_lobby_if_needed(current_session)
     current_session.account_id = account_id
@@ -563,13 +536,7 @@ async def create_game(
         uuid = get_random_string()
 
     # Create player and add host
-    new_lobby = Lobby(
-        uuid,
-        win_mode=settings["win_mode"],
-        target_score=settings["target_score"],
-        time_limit_seconds=settings["time_limit_seconds"],
-        difficulty=settings["difficulty"],
-    )
+    new_lobby = Lobby(uuid, **settings)
     new_lobby.add_player(session_id)
     state().lobbies[uuid] = new_lobby
 
@@ -818,12 +785,7 @@ async def dispatch(websocket, game_id, session_id, message):
         async with lobby.lock:
             try:
                 settings = settings_from_payload(payload)
-                lobby.apply_settings(
-                    win_mode=settings.get("win_mode"),
-                    target_score=settings.get("target_score"),
-                    time_limit_seconds=settings.get("time_limit_seconds"),
-                    difficulty=settings.get("difficulty"),
-                )
+                lobby.apply_settings(**settings)
             except ValueError as exc:
                 await cm.reply(websocket, lobby_event("error", {"message": str(exc)}))
                 return

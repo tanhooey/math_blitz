@@ -1,6 +1,19 @@
 export type MatchStatus = "WAITING" | "COUNTDOWN" | "IN_PROGRESS" | "FINISHED"
 export type WinMode = "target_score" | "timer"
 export type Difficulty = "easy" | "medium" | "hard"
+export const operatorLabels = {
+    "+": "Add",
+    "-": "Subtract",
+    "*": "Multiply",
+    "/": "Divide",
+    mod: "Remainder",
+    percent: "Percent",
+}
+export type Operator = keyof typeof operatorLabels
+export const operatorSymbols: Record<Operator, string> = {
+    "+": "+", "-": "−", "*": "×", "/": "÷", mod: "mod", percent: "% of",
+}
+export const defaultOperators: Operator[] = ["+", "-", "*", "/"]
 export type FinishReason = "target_score" | "time_up"
 
 export type LobbyPlayer = {
@@ -36,16 +49,12 @@ export type Question = {
     operators: string[]
 }
 
-export type LobbyState = {
+export type LobbyState = MatchSettings & {
     game_id: string
     host_player_id: string | null
     you: LobbyPlayer
     players: LobbyPlayer[]
     status: MatchStatus
-    win_mode: WinMode
-    target_score: number
-    time_limit_seconds: number
-    difficulty: string
     current_round: number
     countdown_seconds: number
     ends_at: number | null
@@ -62,6 +71,7 @@ export type MatchSettings = {
     target_score: number
     time_limit_seconds: number
     difficulty: string
+    operators: Operator[]
 }
 
 export type LobbyEvent =
@@ -76,7 +86,7 @@ export type LobbyEvent =
     | { type: "answer_feedback"; payload: { question_id: string; correct: boolean; ignored?: boolean; penalty?: number; score?: number; message: string } }
     | { type: "scores_updated"; payload: { scores: ScoreEntry[]; player_id: string; penalty: number } }
     | { type: "round_won"; payload: { question_id: string; round: number; winner_player_id: string; winner_name: string | null; scores: ScoreEntry[] } }
-    | { type: "match_finished"; payload: { scores: ScoreEntry[]; leaderboard: LeaderboardEntry[]; win_mode: WinMode; target_score: number; time_limit_seconds: number; difficulty: string; finish_reason: FinishReason | null; last_winner_player_id: string | null; status: MatchStatus } }
+    | { type: "match_finished"; payload: MatchSettings & { scores: ScoreEntry[]; leaderboard: LeaderboardEntry[]; finish_reason: FinishReason | null; last_winner_player_id: string | null; status: MatchStatus } }
     | { type: "returned_to_lobby"; payload: { game_id: string; status: MatchStatus } }
     | { type: "pong"; payload: Record<string, never> }
     | { type: "error"; payload: { message: string } }

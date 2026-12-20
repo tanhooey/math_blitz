@@ -77,6 +77,7 @@ function lobbyFixture(question: Question | null): LobbyState {
     target_score: 15,
     time_limit_seconds: 60,
     difficulty: "easy",
+    operators: ["+", "-"],
     current_round: question?.round ?? 0,
     countdown_seconds: 0,
     ends_at: null,
@@ -178,6 +179,16 @@ describe("PlayPage answer submission", () => {
     emit({ type: "lobby_state", payload: lobbyFixture(questionFixture("q1", 1, "2 + 3")) })
     expect(screen.getByText("Submit")).toBeEnabled()
     expect(socket.sendEvent).toHaveBeenCalledTimes(1)
+  })
+
+  it("shows the server's exact expression for percent and remainder", () => {
+    socket.lobby = lobbyFixture({
+      ...questionFixture("q1", 1, "(25% of 40) mod 3"),
+      operands: [25, 40, 3],
+      operators: ["percent", "mod"],
+    })
+    renderPlayPage()
+    expect(screen.getByText("(25% of 40) mod 3")).toBeVisible()
   })
 
   it("treats empty Enter/submit as a silent no-op", () => {

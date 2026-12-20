@@ -1,28 +1,31 @@
 import random
+from itertools import combinations
+
+import pytest
 
 from util.problem_generator import (
     ANSWER_BOUNDS,
     DIFFICULTIES,
     MAX_GENERATION_ATTEMPTS,
     OPERAND_COUNTS,
-    OPERATOR_SETS,
+    OPERATORS,
+    DEFAULT_OPERATORS,
     Problem,
     evaluate_expression,
     evaluate_problem,
     generate_problem,
     normalize_difficulty,
+    normalize_operators,
     normalize_target_score,
     normalize_time_limit_seconds,
     normalize_win_mode,
 )
 
 
-def _assert_problem_shape(problem: Problem, difficulty: str) -> None:
-    min_operands, max_operands = OPERAND_COUNTS[difficulty]
-    assert min_operands <= len(problem.operands) <= max_operands
+def _assert_problem_shape(problem: Problem, difficulty: str, allowed=DEFAULT_OPERATORS) -> None:
+    assert len(problem.operands) == OPERAND_COUNTS[difficulty]
     assert len(problem.operators) == len(problem.operands) - 1
-    allowed = set(OPERATOR_SETS[difficulty])
-    assert set(problem.operators) <= allowed
+    assert set(problem.operators) <= set(allowed)
     expected = evaluate_problem(problem)
     assert problem.answer == expected
     assert isinstance(problem.answer, int)
@@ -76,9 +79,7 @@ def test_operand_counts_follow_difficulty():
         ).operands))
     assert easy_counts == {2}
     assert medium_counts == {3}
-    assert hard_counts <= {4, 5}
-    assert 4 in hard_counts
-    assert 5 in hard_counts
+    assert hard_counts == {4}
 
 
 def test_answer_range_bounds_per_difficulty():
@@ -187,3 +188,61 @@ def test_match_setting_validation():
         raise AssertionError("Expected invalid time_limit_seconds to fail")
     except ValueError:
         pass
+
+
+@pytest.mark.parametrize("attempts", [MAX_GENERATION_ATTEMPTS, 0])
+def test_every_operator_selection_including_fallback(monkeypatch, attempts):
+    monkeypatch.setattr("util.problem_generator.MAX_GENERATION_ATTEMPTS", attempts)
+    rng = random.Random(17)
+    for size in range(1, len(OPERATORS) + 1):
+        for selection in combinations(OPERATORS, size):
+            for difficulty in DIFFICULTIES:
+                for index in range(10):
+                    problem = generate_problem(
+                        question_id="custom",
+                        round_number=index + 1,
+                        difficulty=difficulty,
+                        operators=selection,
+                        rng=rng,
+                    )
+                    _assert_problem_shape(problem, difficulty, selection)
+                    payload = problem.public_payload()
+                    assert evaluate_expression(payload["operands"], payload["operators"]) == problem.answer
+
+
+def test_mod_and_percentage_precedence_and_display():
+    assert evaluate_expression((2, 17, 5), ("+", "mod")) == 4
+    assert evaluate_expression((30, 4, 20), ("*", "mod")) == 0
+    assert evaluate_expression((4, 20, 50), ("+", "percent")) == 14
+    assert evaluate_expression((50, 8, 3), ("percent", "mod")) == 1
+    question = Problem("q", 1, (25, 40, 70), ("percent", "percent"), 7)
+    assert evaluate_problem(question) == 7
+    assert question.prompt == "(25% of 40)% of 70"
+    assert Problem("q", 1, (17, 5), ("mod",), 2).prompt == "17 mod 5"
+    with pytest.raises(ValueError):
+        evaluate_expression((7, 0), ("mod",))
+    with pytest.raises(ValueError):
+        evaluate_expression((25, 3, 4), ("percent", "*"))
+
+
+def test_operator_selection_validation():
+    assert normalize_operators(None) == ["+", "-", "*", "/"]
+    assert normalize_operators(["percent", "mod"]) == ["percent", "mod"]
+    for invalid in ([], "+", {"+": 1}, ["+", "+"], ["unknown"], [{}], [None], [False]):
+        with pytest.raises(ValueError):
+            normalize_operators(invalid)
+
+
+def test_repeated_operators_keep_each_step_meaningful():
+    rng = random.Random(12)
+    for op in ("/", "mod", "percent"):
+        answers = set()
+        for _ in range(50):
+            problem = generate_problem(
+                question_id="chain", round_number=1, difficulty="hard", operators=[op], rng=rng
+            )
+            answers.add(problem.answer)
+            assert all(n > 1 for n in problem.operands[1:])
+            if op == "percent":
+                assert 100 not in problem.operands
+        assert len(answers) > 5

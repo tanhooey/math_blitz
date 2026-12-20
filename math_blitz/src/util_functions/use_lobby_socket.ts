@@ -180,6 +180,7 @@ export function useLobbySocket(
                         target_score: raw.payload.target_score,
                         time_limit_seconds: raw.payload.time_limit_seconds,
                         difficulty: raw.payload.difficulty,
+                        operators: raw.payload.operators ?? current.operators,
                         question: null,
                         current_round: 0,
                         scores: raw.payload.scores,
@@ -256,6 +257,7 @@ export function useLobbySocket(
                         target_score: raw.payload.target_score,
                         time_limit_seconds: raw.payload.time_limit_seconds,
                         difficulty: raw.payload.difficulty,
+                        operators: raw.payload.operators ?? current.operators,
                         remaining_seconds: 0,
                     }
                 }

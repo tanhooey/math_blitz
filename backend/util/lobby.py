@@ -13,6 +13,7 @@ from .problem_generator import (
     Problem,
     generate_problem,
     normalize_difficulty,
+    normalize_operators,
     normalize_target_score,
     normalize_time_limit_seconds,
     normalize_win_mode,
@@ -54,6 +55,7 @@ class Lobby:
         target_score: Optional[int] = None,
         time_limit_seconds: Optional[int] = None,
         difficulty: Optional[str] = None,
+        operators: Optional[List[str]] = None,
     ):
         self.id = id
         # Session ids in join order. The first remaining player is host.
@@ -66,6 +68,7 @@ class Lobby:
         self.target_score = normalize_target_score(target_score)
         self.time_limit_seconds = normalize_time_limit_seconds(time_limit_seconds)
         self.difficulty = normalize_difficulty(difficulty)
+        self.operators = normalize_operators(operators)
         self.reset_match()
 
     def reset_match(self) -> None:
@@ -127,6 +130,7 @@ class Lobby:
         target_score: Optional[int] = None,
         time_limit_seconds: Optional[int] = None,
         difficulty: Optional[str] = None,
+        operators: Optional[List[str]] = None,
     ) -> None:
         if self.status not in (MATCH_WAITING, MATCH_FINISHED):
             raise ValueError("Match settings can only be changed before a match starts.")
@@ -138,6 +142,8 @@ class Lobby:
             self.time_limit_seconds = normalize_time_limit_seconds(time_limit_seconds)
         if difficulty is not None:
             self.difficulty = normalize_difficulty(difficulty)
+        if operators is not None:
+            self.operators = normalize_operators(operators)
 
     def begin_match(
         self,
@@ -145,19 +151,13 @@ class Lobby:
         target_score: Optional[int] = None,
         time_limit_seconds: Optional[int] = None,
         difficulty: Optional[str] = None,
+        operators: Optional[List[str]] = None,
     ) -> None:
         if self.status not in (MATCH_WAITING, MATCH_FINISHED):
             raise ValueError("A match is already in progress.")
         if not self.players:
             raise ValueError("At least one player is required to start a match.")
-        if win_mode is not None:
-            self.win_mode = normalize_win_mode(win_mode)
-        if target_score is not None:
-            self.target_score = normalize_target_score(target_score)
-        if time_limit_seconds is not None:
-            self.time_limit_seconds = normalize_time_limit_seconds(time_limit_seconds)
-        if difficulty is not None:
-            self.difficulty = normalize_difficulty(difficulty)
+        self.apply_settings(win_mode, target_score, time_limit_seconds, difficulty, operators)
         self.reset_match()
         self.match_id = get_random_string(10)
         self.status = MATCH_COUNTDOWN
@@ -190,6 +190,7 @@ class Lobby:
             question_id=question_id,
             round_number=self.current_round,
             difficulty=self.difficulty,
+            operators=self.operators,
         )
         self.question_issued_at = time.time()
         self.status = MATCH_IN_PROGRESS
@@ -323,6 +324,7 @@ class Lobby:
             "target_score": self.target_score,
             "time_limit_seconds": self.time_limit_seconds,
             "difficulty": self.difficulty,
+            "operators": self.operators,
             "current_round": self.current_round,
             "countdown_seconds": self.countdown_seconds if self.status == MATCH_COUNTDOWN else 0,
             "ends_at": self.timer_ends_at if self.win_mode == "timer" else None,

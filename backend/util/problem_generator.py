@@ -3,18 +3,19 @@
 Evaluation rule
 ---------------
 Chained expressions use **standard operator precedence**:
-``×`` and ``÷`` are evaluated before ``+`` and ``-``. Operators with the
-same precedence are evaluated left to right. ``evaluate_problem()`` and
+Multiplication, division, modulo and percent-of bind before addition and
+subtraction. Equal-precedence operations run left to right. ``evaluate_problem()`` and
 ``generate_problem()`` share this rule, so a generated answer always
 matches a later re-evaluation of the same operands and operators.
 
-Every division step must be an exact integer (no remainder, no division
+Every division and percentage step must be an exact integer (no remainder, no division
 by zero). Final answers are non-negative integers inside the difficulty
 range: easy ``0..1000``, medium ``0..10000``, hard ``0..100000``.
 """
 
 import random
 from dataclasses import dataclass
+from math import gcd
 from typing import Optional, Sequence
 
 
@@ -33,21 +34,15 @@ OPERATOR_SYMBOLS = {
     "-": "-",
     "*": "×",
     "/": "÷",
+    "mod": "mod",
+    "percent": "percent",
 }
 SYMBOL_TO_OPERATOR = {symbol: operator for operator, symbol in OPERATOR_SYMBOLS.items()}
-SYMBOL_TO_OPERATOR.update({"+": "+", "-": "-", "*": "*", "/": "/", "×": "*", "÷": "/"})
+SYMBOL_TO_OPERATOR.update({"*": "*", "/": "/"})
 
-OPERATOR_SETS = {
-    "easy": ("+", "-"),
-    "medium": ("+", "-", "*", "/"),
-    "hard": ("+", "-", "*", "/"),
-}
-
-OPERAND_COUNTS = {
-    "easy": (2, 2),
-    "medium": (3, 3),
-    "hard": (4, 5),
-}
+OPERATORS = tuple(OPERATOR_SYMBOLS)
+DEFAULT_OPERATORS = ("+", "-", "*", "/")
+OPERAND_COUNTS = {"easy": 2, "medium": 3, "hard": 4}
 
 ANSWER_BOUNDS = {
     "easy": (0, 1000),
@@ -72,11 +67,23 @@ class Problem:
 
     @property
     def prompt(self) -> str:
-        parts = [str(self.operands[0])]
-        for operator, operand in zip(self.operators, self.operands[1:]):
-            parts.append(OPERATOR_SYMBOLS[operator])
-            parts.append(str(operand))
-        return " ".join(parts)
+        # Group a compound percentage explicitly, e.g. (5 × 10)% of 30.
+        parts = []
+        term = str(self.operands[0])
+        for index, operator in enumerate(self.operators):
+            operand = self.operands[index + 1]
+            if operator in ("+", "-"):
+                parts.extend((term, operator))
+                term = str(operand)
+            elif operator == "percent":
+                if " " in term:
+                    term = f"({term})"
+                term = f"{term}% of {operand}"
+            else:
+                if index and self.operators[index - 1] == "percent":
+                    term = f"({term})"
+                term = f"{term} {OPERATOR_SYMBOLS[operator]} {operand}"
+        return " ".join([*parts, term])
 
     def public_payload(self) -> dict:
         return {
@@ -126,17 +133,46 @@ def normalize_time_limit_seconds(value: Optional[int]) -> int:
     return value
 
 
+def normalize_operators(value: Optional[Sequence[str]]) -> list[str]:
+    if value is None:
+        return list(DEFAULT_OPERATORS)
+    if (
+        not isinstance(value, (list, tuple))
+        or not value
+        or any(op not in OPERATORS for op in value)
+        or len(set(value)) != len(value)
+    ):
+        raise ValueError("operators must be a nonempty selection of +, -, *, /, mod, percent without duplicates.")
+    return list(value)
+
+
 def normalize_operator(operator: str) -> str:
     if operator not in SYMBOL_TO_OPERATOR:
         raise ValueError(f"Unknown operator {operator}")
     return SYMBOL_TO_OPERATOR[operator]
 
 
+def _apply_term_operator(left: int, operator: str, right: int) -> int:
+    if operator == "*":
+        return left * right
+    if operator == "percent":
+        if left * right % 100:
+            raise ValueError("Percentage must be a whole number.")
+        return left * right // 100
+    if right == 0:
+        raise ValueError("Division or modulo by zero is not allowed.")
+    if operator == "mod":
+        return left % right
+    if left % right:
+        raise ValueError("Division problem does not have an exact integer answer.")
+    return left // right
+
+
 def evaluate_expression(operands: Sequence[int], operators: Sequence[str]) -> int:
     """Evaluate a chained expression with standard operator precedence.
 
-    ``×`` and ``÷`` bind tighter than ``+`` and ``-``. Equal-precedence
-    operators are applied left to right. Division must be exact.
+    Multiplication, division, modulo and percent-of bind tighter than
+    addition and subtraction. Division and percentage must be exact.
     """
     if len(operands) < 2:
         raise ValueError("An expression needs at least two operands.")
@@ -149,19 +185,10 @@ def evaluate_expression(operands: Sequence[int], operators: Sequence[str]) -> in
     index = 0
     while index < len(ops):
         operator = ops[index]
-        if operator not in ("*", "/"):
+        if operator in ("+", "-"):
             index += 1
             continue
-        left = values[index]
-        right = values[index + 1]
-        if operator == "*":
-            result = left * right
-        else:
-            if right == 0:
-                raise ValueError("Division by zero is not allowed.")
-            if left % right != 0:
-                raise ValueError("Division problem does not have an exact integer answer.")
-            result = left // right
+        result = _apply_term_operator(values[index], operator, values[index + 1])
         values[index:index + 2] = [result]
         ops.pop(index)
 
@@ -187,41 +214,68 @@ def _answer_in_range(answer: int, difficulty: str) -> bool:
     return isinstance(answer, int) and low <= answer <= high
 
 
-def _choose_operand_count(difficulty: str, rng: random.Random) -> int:
-    low, high = OPERAND_COUNTS[difficulty]
-    return rng.randint(low, high)
-
-
-def _try_random_problem(difficulty: str, rng: random.Random) -> Optional[tuple[tuple[int, ...], tuple[str, ...], int]]:
-    operand_count = _choose_operand_count(difficulty, rng)
+def _generate_operands(
+    difficulty: str, operators: tuple[str, ...], rng: random.Random
+) -> tuple[int, ...]:
+    """Choose compatible operands so exactness doesn't bias the operator mix."""
     low, high = OPERAND_RANGES[difficulty]
-    operands = tuple(rng.randint(low, high) for _ in range(operand_count))
-    operators = tuple(rng.choice(OPERATOR_SETS[difficulty]) for _ in range(operand_count - 1))
-    try:
-        answer = evaluate_expression(operands, operators)
-    except ValueError:
-        return None
-    if not _answer_in_range(answer, difficulty):
-        return None
-    return operands, operators, answer
 
+    # Build repeated divisions and remainders backwards from a varied answer.
+    # Forward generation can easily degenerate into repeated ÷ 1 or mod 2.
+    if all(op == "/" for op in operators):
+        left = rng.randint(2, 10)
+        divisors = [rng.randint(2, 6) for _ in operators]
+        for divisor in divisors:
+            left *= divisor
+        return (left, *divisors)
+    if all(op == "mod" for op in operators):
+        left = rng.randint(0, 9)
+        moduli = []
+        for _ in operators:
+            modulus = left + rng.randint(2, 9)
+            moduli.append(modulus)
+            left += modulus
+        return (left, *reversed(moduli))
 
-def _fallback_problem(difficulty: str, rng: random.Random) -> tuple[tuple[int, ...], tuple[str, ...], int]:
-    """Build a safe expression that always meets count, operator, and range rules.
+    def start_term(index: int) -> int:
+        upcoming = operators[index] if index < len(operators) else None
+        if upcoming == "percent":
+            if len(operators) > 1 and all(op == "percent" for op in operators):
+                return rng.choice((20, 25, 40, 50, 60, 75, 80))
+            return rng.choice((5, 10, 15, 20, 25, 30, 40, 50, 60, 75, 80, 90))
+        if upcoming == "/":
+            return rng.randint(2, 10) * rng.randint(2, 10)
+        if upcoming == "mod":
+            return rng.randint(10, 99)
+        return rng.randint(low, high)
 
-    The fallback uses only ``+`` (allowed at every difficulty) and small
-    non-negative operands so the sum stays inside the difficulty bounds.
-    """
-    operand_count = _choose_operand_count(difficulty, rng)
-    _, high = ANSWER_BOUNDS[difficulty]
-    max_operand = max(1, high // operand_count)
-    operands = tuple(rng.randint(0, min(9, max_operand)) for _ in range(operand_count))
-    operators = tuple("+" for _ in range(operand_count - 1))
-    answer = evaluate_expression(operands, operators)
-    if not _answer_in_range(answer, difficulty):
-        operands = tuple(0 for _ in range(operand_count))
-        answer = 0
-    return operands, operators, answer
+    term = start_term(0)
+    operands = [term]
+    for index, operator in enumerate(operators):
+        if operator in ("+", "-"):
+            term = start_term(index + 1)
+            operands.append(term)
+            continue
+        if operator == "percent":
+            # The smallest multiplier making term × right divisible by 100.
+            step = 100 // gcd(term, 100)
+            choices = range(step, 100, step)
+            if index + 1 < len(operators) and operators[index + 1] == "percent":
+                # Preserve enough multiples of five for subsequent percentages.
+                multiple = 5 * (len(operators) - index - 1)
+                friendly = [n for n in choices if term * n % (100 * multiple) == 0]
+                choices = friendly or choices
+            right = rng.choice(choices) if choices else 100
+        elif operator == "/":
+            divisors = [n for n in range(2, min(term, 13)) if term % n == 0]
+            right = rng.choice(divisors) if divisors else 1
+        elif operator == "mod":
+            right = rng.randint(2, max(2, term - 1))
+        else:
+            right = rng.randint(low, high)
+        term = _apply_term_operator(term, operator, right)
+        operands.append(right)
+    return tuple(operands)
 
 
 def generate_problem(
@@ -229,35 +283,32 @@ def generate_problem(
     question_id: str,
     round_number: int,
     difficulty: str = DEFAULT_DIFFICULTY,
+    operators: Optional[Sequence[str]] = None,
     rng: Optional[random.Random] = None,
 ) -> Problem:
-    """Build a mental-arithmetic problem with an exact integer answer.
-
-    Easy problems have 2 operands, medium problems have 3, and hard
-    problems have 4 or 5. Operands and operators are regenerated until
-    the precedence evaluation yields a non-negative integer in range, or
-    until ``MAX_GENERATION_ATTEMPTS`` is reached and the safe fallback is
-    used.
-    """
+    """Use only selected operators, with 2, 3 or 4 operands by difficulty."""
     rng = rng or random.Random()
     difficulty = normalize_difficulty(difficulty)
-
-    chosen: Optional[tuple[tuple[int, ...], tuple[str, ...], int]] = None
+    allowed = normalize_operators(operators)
+    count = OPERAND_COUNTS[difficulty]
     for _ in range(MAX_GENERATION_ATTEMPTS):
-        chosen = _try_random_problem(difficulty, rng)
-        if chosen is not None:
+        ops = tuple(rng.choice(allowed) for _ in range(count - 1))
+        operands = _generate_operands(difficulty, ops, rng)
+        answer = evaluate_expression(operands, ops)
+        if _answer_in_range(answer, difficulty):
             break
-    if chosen is None:
-        chosen = _fallback_problem(difficulty, rng)
+    else:
+        # Every prefix of each fallback gives a valid answer for its difficulty.
+        op = allowed[0]
+        ops = (op,) * (count - 1)
+        operands = {
+            "+": (2, 3, 4, 5),
+            "-": (15, 3, 4, 5),
+            "*": (2, 3, 4, 5),
+            "/": (24, 2, 3, 2),
+            "mod": (29, 16, 7, 4),
+            "percent": (50, 80, 50, 50),
+        }[op][:count]
+        answer = evaluate_expression(operands, ops)
 
-    operands, operators, answer = chosen
-    if evaluate_expression(operands, operators) != answer:
-        raise RuntimeError("Generated answer does not match evaluate_expression().")
-
-    return Problem(
-        question_id=question_id,
-        round_number=round_number,
-        operands=operands,
-        operators=operators,
-        answer=answer,
-    )
+    return Problem(question_id, round_number, operands, ops, answer)

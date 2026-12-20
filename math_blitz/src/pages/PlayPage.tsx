@@ -224,6 +224,7 @@ export default function PlayPage() {
       target_score: lobby.target_score,
       time_limit_seconds: lobby.time_limit_seconds,
       difficulty: lobby.difficulty,
+      operators: lobby.operators,
     })
   }
 

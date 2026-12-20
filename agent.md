@@ -5,6 +5,8 @@ MathBlitz is a browser-based multiplayer math game. Players create or join a lob
 ## App overview and game rules
 
 - A player enters a display name, then either creates a lobby or joins one with a lobby code.
+- Use **Copy code**, **Copy invite link**, or native **Share** when available. Opening `/?game=CODE` prefills the join form. Joining still requires a name and explicit submission.
+- Hosts can select any nonempty subset of `+`, `-`, `*`, `/`, `mod` and `percent`. The first four are selected by default. Easy uses two operands, medium three and hard four. Multiplication, division, remainder and percent-of run left to right before addition and subtraction. Division and percentage steps are exact and final answers are nonnegative integers.
 - **Solo play is allowed.** A lobby with one or more players can start a game.
 - The game format is **synchronized race-to-answer**:
   - Everyone in the lobby sees the same question at the same time.
@@ -167,7 +169,7 @@ Current REST routes:
 
 - `GET /api/health` — lightweight readiness check. Returns `{ "status": "ok", "data": { "healthy": true }, "error": null }` and does not mint a session.
 - `GET /api/start_session` — idempotent. Reuse a valid `session_id` cookie when it maps to an existing session. Mint a new session and cookie only when no valid session exists.
-- `POST /api/create_game` — body `{ "player_name": "...", "win_mode": "target_score" | "timer", "target_score": 15 | 30, "time_limit_seconds": 60 | 120, "difficulty": "easy" | "medium" | "hard" }`. Omitted settings default to `win_mode=target_score`, `target_score=15`, `time_limit_seconds=60`, and `difficulty=medium`. Invalid values return HTTP `400`. Success data: `{ "game_id": "<lobby_code>" }`.
+- `POST /api/create_game` — body `{ "player_name": "...", "win_mode": "target_score" | "timer", "target_score": 15 | 30, "time_limit_seconds": 60 | 120, "difficulty": "easy" | "medium" | "hard", "operators": ["+", "-", "*", "/"] }`. Omitted settings default to `win_mode=target_score`, `target_score=15`, `time_limit_seconds=60`, and `difficulty=medium`. Invalid values return HTTP `400`. Success data: `{ "game_id": "<lobby_code>" }`.
 - `POST /api/join_game` — body `{ "player_name": "...", "game_id": "..." }`. Success data: `{ "game_id": "<lobby_code>" }`.
 - `GET /api/lobby/{game_id}` — lobby snapshot for a session that belongs to that lobby. Success data includes `game_id`, `host_player_id`, `you`, `players`, match settings, scores, and, when `FINISHED`, the ranked `leaderboard`.
 - `POST /api/leave_game` — remove the current session from its lobby.
@@ -185,7 +187,7 @@ Client events:
 - `sync` — request a fresh lobby snapshot
 - `update_name` — payload `{ "player_name": "..." }`
 - `leave_lobby` — intentional leave
-- `update_settings` — host only, while `WAITING` or `FINISHED`. Payload may include `win_mode`, `target_score`, `time_limit_seconds`, and `difficulty`. Invalid values return an `error` event.
+- `update_settings` — host only, while `WAITING` or `FINISHED`. Payload may include `win_mode`, `target_score`, `time_limit_seconds`, `difficulty` and `operators`. Invalid values return an `error` event.
 - `start_match` — host only. Optional payload may override the lobby settings. Allowed with 1+ players while the lobby is `WAITING`.
 - `submit_answer` — payload `{ "question_id": "...", "answer": 12 }`
 - `play_again` — host only, after `FINISHED`. Optional payload may override settings for the next match.

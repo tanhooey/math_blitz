@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react"
 import { Link, useNavigate, useParams } from "react-router"
 import Button from "../components/Button.tsx"
+import LobbyInvite from "../components/LobbyInvite.tsx"
 import MatchSettingsPicker, {
   type MatchSettingsValue,
 } from "../components/MatchSettingsPicker.tsx"
@@ -11,6 +12,8 @@ import { apiRequest } from "../util_functions/api.ts"
 import {
   asDifficulty,
   asWinMode,
+  defaultOperators,
+  operatorSymbols,
   formatWinCondition,
   isActiveMatch,
 } from "../util_functions/lobby_protocol.ts"
@@ -19,7 +22,7 @@ import { useLobbySocket } from "../util_functions/use_lobby_socket.ts"
 export default function LobbyPage() {
   const { gameId } = useParams()
   const navigate = useNavigate()
-  const [copyLabel, setCopyLabel] = useState("Copy code")
+  const [updating, setUpdating] = useState(false)
   const [leaving, setLeaving] = useState(false)
 
   const {
@@ -28,7 +31,9 @@ export default function LobbyPage() {
     errorMessage,
     sendEvent,
     markLeaving,
-  } = useLobbySocket(gameId, () => navigate("/"))
+  } = useLobbySocket(gameId, () => navigate("/"), (event) => {
+    if (event.type === "lobby_state" || event.type === "error") setUpdating(false)
+  })
 
   const you = lobby?.you ?? null
   const isHost = Boolean(you?.is_host)
@@ -38,6 +43,7 @@ export default function LobbyPage() {
         target_score: lobby.target_score,
         time_limit_seconds: lobby.time_limit_seconds,
         difficulty: asDifficulty(lobby.difficulty),
+        operators: lobby.operators ?? defaultOperators,
       }
     : null
 
@@ -46,19 +52,6 @@ export default function LobbyPage() {
       navigate(`/${gameId}/play`)
     }
   }, [gameId, lobby, navigate])
-
-  const handleCopyCode = async () => {
-    if (!gameId) {
-      return
-    }
-    try {
-      await navigator.clipboard.writeText(gameId)
-      setCopyLabel("Copied")
-      window.setTimeout(() => setCopyLabel("Copy code"), 1500)
-    } catch {
-      setCopyLabel("Copy failed")
-    }
-  }
 
   const handleRename = (name: string) => {
     if (!sendEvent("update_name", { player_name: name })) {
@@ -71,12 +64,7 @@ export default function LobbyPage() {
     if (!lobby || lobby.players.length < 1) {
       return
     }
-    sendEvent("start_match", {
-      win_mode: lobby.win_mode,
-      target_score: lobby.target_score,
-      time_limit_seconds: lobby.time_limit_seconds,
-      difficulty: lobby.difficulty,
-    })
+    sendEvent("start_match")
   }
 
   const handleLeave = async () => {
@@ -97,7 +85,7 @@ export default function LobbyPage() {
 
   if (!gameId || (status === "error" && !lobby)) {
     return (
-      <PageShell>
+      <PageShell showNumbers>
         <h1>Lobby unavailable</h1>
         <Notice tone="error">{!gameId ? "Lobby code is missing." : (errorMessage || "Unable to open this lobby.")}</Notice>
         <Link className="text-sm text-zinc-300 underline-offset-4 hover:underline" to="/">Return to home</Link>
@@ -106,11 +94,9 @@ export default function LobbyPage() {
   }
 
   return (
-    <PageShell status={status} subtitle={`Lobby ${gameId}`}>
-      <div className="flex flex-wrap items-center gap-2">
-        <h1 className="mr-auto">Waiting room</h1>
-        <Button variant="secondary" onClick={() => { void handleCopyCode() }}>{copyLabel}</Button>
-      </div>
+    <PageShell showNumbers status={status}>
+      <h1>Waiting room</h1>
+      {lobby && <LobbyInvite gameId={lobby.game_id} />}
 
       {errorMessage && lobby ? <Notice tone="error">{errorMessage}</Notice> : null}
 
@@ -132,9 +118,9 @@ export default function LobbyPage() {
             <MatchSettingsPicker
               idPrefix="lobby"
               value={settings}
-              disabled={status !== "connected"}
+              disabled={updating || status !== "connected"}
               onChange={(next) => {
-                sendEvent("update_settings", next)
+                setUpdating(sendEvent("update_settings", next))
               }}
             />
           ) : (
@@ -142,6 +128,8 @@ export default function LobbyPage() {
               {formatWinCondition(lobby)}
               {" · "}
               {lobby.difficulty}
+              {" · "}
+              {settings.operators.map((op) => operatorSymbols[op]).join(" ")}
             </p>
           )}
         </section>
@@ -151,7 +139,7 @@ export default function LobbyPage() {
         <div className="flex flex-col gap-2">
           <Button
             onClick={handleStartMatch}
-            disabled={!lobby || lobby.players.length < 1 || status !== "connected"}
+            disabled={updating || !lobby || lobby.players.length < 1 || status !== "connected"}
           >
             Start match
           </Button>

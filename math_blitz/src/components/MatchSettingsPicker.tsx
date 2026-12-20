@@ -1,6 +1,9 @@
 import {
   asDifficulty,
   asWinMode,
+  operatorLabels,
+  operatorSymbols,
+  type Operator,
   type Difficulty,
   type WinMode,
 } from "../util_functions/lobby_protocol.ts"
@@ -10,6 +13,7 @@ export type MatchSettingsValue = {
   target_score: number
   time_limit_seconds: number
   difficulty: Difficulty
+  operators: Operator[]
 }
 
 const selectClass =
@@ -81,11 +85,40 @@ export default function MatchSettingsPicker({
           disabled={disabled}
           onChange={(event) => onChange({ ...value, difficulty: asDifficulty(event.target.value) })}
         >
-          <option value="easy">Easy</option>
-          <option value="medium">Medium</option>
-          <option value="hard">Hard</option>
+          <option value="easy">Easy · 2 operands</option>
+          <option value="medium">Medium · 3 operands</option>
+          <option value="hard">Hard · 4 operands</option>
         </select>
       </label>
+      <fieldset disabled={disabled} className="sm:col-span-2">
+        <legend className="mb-2 text-sm text-zinc-300">Operators · choose at least one</legend>
+        <div className="grid grid-cols-2 gap-2">
+          {(Object.keys(operatorLabels) as Operator[]).map((operator) => {
+            const selected = value.operators.includes(operator)
+            return (
+              <label
+                key={operator}
+                className="flex items-center gap-2 rounded-md border border-zinc-800 px-2 py-2 text-sm text-zinc-400 has-checked:border-zinc-500 has-checked:bg-zinc-900 has-checked:text-zinc-100"
+              >
+                <input
+                  type="checkbox"
+                  className="accent-zinc-100"
+                  checked={selected}
+                  disabled={selected && value.operators.length === 1}
+                  onChange={() => onChange({
+                    ...value,
+                    operators: selected
+                      ? value.operators.filter((op) => op !== operator)
+                      : [...value.operators, operator],
+                  })}
+                />
+                <span aria-hidden="true">{operatorSymbols[operator]}</span>
+                {operatorLabels[operator]}
+              </label>
+            )
+          })}
+        </div>
+      </fieldset>
     </div>
   )
 }

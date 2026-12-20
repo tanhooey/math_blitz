@@ -54,3 +54,39 @@ it.each(["register", "login"])("shows stats, history, rankings and logout after 
   expect(await screen.findByText("Sign in")).toBeVisible()
   expect(request).toHaveBeenCalledWith("/api/account/logout", expect.objectContaining({ method: "POST" }))
 })
+
+it("opens a shared invite with a case-sensitive code and waits for the player", async () => {
+  request.mockResolvedValueOnce({ game_id: "aZ93" })
+  render(<MemoryRouter initialEntries={["/?game=aZ93"]}><HomePage /></MemoryRouter>)
+  expect(screen.getByLabelText("Lobby code")).toHaveValue("aZ93")
+  expect(request).not.toHaveBeenCalled()
+  fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Ada" } })
+  fireEvent.click(screen.getByText("Join"))
+  await waitFor(() => expect(request).toHaveBeenCalledWith("/api/join_game", {
+    method: "POST",
+    body: JSON.stringify({ player_name: "Ada", game_id: "aZ93" }),
+  }))
+})
+
+it("allows a custom mix of operators and protects the last selection", async () => {
+  request.mockResolvedValueOnce({ enabled: false }).mockResolvedValueOnce({ game_id: "aZ93" })
+  renderHome()
+  fireEvent.click(screen.getByText("Create lobby"))
+  fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Ada" } })
+  fireEvent.change(screen.getByLabelText("Difficulty"), { target: { value: "hard" } })
+  for (const name of ["Add", "Subtract", "Multiply"]) {
+    fireEvent.click(screen.getByRole("checkbox", { name }))
+  }
+  expect(screen.getByRole("checkbox", { name: "Divide" })).toBeDisabled()
+  for (const name of ["Remainder", "Percent", "Divide"]) {
+    fireEvent.click(screen.getByRole("checkbox", { name }))
+  }
+  fireEvent.click(screen.getByText("Create"))
+  await waitFor(() => expect(request).toHaveBeenCalledWith("/api/create_game", {
+    method: "POST",
+    body: JSON.stringify({
+      player_name: "Ada", win_mode: "target_score", target_score: 15,
+      time_limit_seconds: 60, difficulty: "hard", operators: ["mod", "percent"],
+    }),
+  }))
+})

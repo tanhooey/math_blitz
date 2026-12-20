@@ -1,6 +1,6 @@
 import { useState } from "react"
 import type { FormEvent } from "react"
-import { useNavigate } from "react-router"
+import { useNavigate, useSearchParams } from "react-router"
 import AccountPanel from "../components/AccountPanel.tsx"
 import Button from "../components/Button.tsx"
 import MatchSettingsPicker, {
@@ -10,6 +10,7 @@ import Notice from "../components/Notice.tsx"
 import PageShell from "../components/PageShell.tsx"
 import TextField from "../components/TextField.tsx"
 import { apiRequest } from "../util_functions/api.ts"
+import { defaultOperators } from "../util_functions/lobby_protocol.ts"
 
 type HomeView = "home" | "create" | "join"
 
@@ -22,13 +23,16 @@ const defaultSettings: MatchSettingsValue = {
   target_score: 15,
   time_limit_seconds: 60,
   difficulty: "medium",
+  operators: defaultOperators,
 }
 
 export default function HomePage() {
   const navigate = useNavigate()
-  const [view, setView] = useState<HomeView>("home")
+  const [params] = useSearchParams()
+  const invite = params.get("game")?.trim() ?? ""
+  const [view, setView] = useState<HomeView>(invite ? "join" : "home")
   const [playerName, setPlayerName] = useState("")
-  const [lobbyCode, setLobbyCode] = useState("")
+  const [lobbyCode, setLobbyCode] = useState(invite)
   const [settings, setSettings] = useState<MatchSettingsValue>(defaultSettings)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
   const [pending, setPending] = useState(false)
@@ -78,7 +82,7 @@ export default function HomePage() {
 
   if (view === "home") {
     return (
-      <PageShell>
+      <PageShell showNumbers>
         <div className="flex flex-col gap-3">
           <h1>Play a match</h1>
           <p className="text-sm text-zinc-400">Create a lobby or join one with a short code.</p>
@@ -94,7 +98,7 @@ export default function HomePage() {
 
   if (view === "create") {
     return (
-      <PageShell>
+      <PageShell showNumbers>
         <div className="flex flex-col gap-2">
           <h1>Create lobby</h1>
           <p className="text-sm text-zinc-400">Choose the match settings before you start.</p>
@@ -127,7 +131,7 @@ export default function HomePage() {
   }
 
   return (
-    <PageShell>
+    <PageShell showNumbers>
       <div className="flex flex-col gap-2">
         <h1>Join lobby</h1>
         <p className="text-sm text-zinc-400">Enter your name and the lobby code.</p>
@@ -146,6 +150,8 @@ export default function HomePage() {
         />
         <TextField
           id="join-code"
+          autoCapitalize="none"
+          spellCheck={false}
           label="Lobby code"
           value={lobbyCode}
           required

@@ -13,7 +13,7 @@ from util.store import RedisStore, Snapshot
 
 def active_game() -> Snapshot:
     state = Snapshot()
-    lobby = Lobby("ABCD")
+    lobby = Lobby("ABCD", operators=["mod", "percent"])
     state.lobbies[lobby.id] = lobby
     for sid in ("host", "guest"):
         session = Session(sid)
@@ -43,6 +43,7 @@ def test_snapshot_round_trip():
     original = state.lobbies["ABCD"]
     restored = saved.lobbies["ABCD"]
     assert restored.question == original.question
+    assert restored.operators == ["mod", "percent"]
     assert restored.stats["guest"].accuracy() == 100
     assert restored.lock is not original.lock
     assert restored.broadcast_lock is not original.broadcast_lock
